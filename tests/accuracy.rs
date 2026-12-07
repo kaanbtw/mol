@@ -502,6 +502,14 @@ fn terminal_text(bytes: &[u8]) -> String {
                 let n = num.parse::<usize>().unwrap_or(1);
                 if end == 'A' {
                     row = row.saturating_sub(n.max(1));
+                } else if end == 'J' && (num.is_empty() || num == "0") {
+                    while lines.len() <= row {
+                        lines.push(Vec::new());
+                    }
+                    if col < lines[row].len() {
+                        lines[row].truncate(col);
+                    }
+                    lines.truncate(row + 1);
                 } else if end == 'K' {
                     while lines.len() <= row {
                         lines.push(Vec::new());
@@ -591,6 +599,14 @@ fn terminal_frames(bytes: &[u8]) -> Vec<String> {
                 if end == 'A' && n > 0 {
                     frames.push(frame_text(&lines));
                     row = row.saturating_sub(n.max(1));
+                } else if end == 'J' && (num.is_empty() || num == "0") {
+                    while lines.len() <= row {
+                        lines.push(Vec::new());
+                    }
+                    if col < lines[row].len() {
+                        lines[row].truncate(col);
+                    }
+                    lines.truncate(row + 1);
                 } else if end == 'K' {
                     while lines.len() <= row {
                         lines.push(Vec::new());
@@ -676,6 +692,11 @@ fn assert_spinners_are_sequential(raw: &[u8]) {
         if running.is_empty() {
             continue;
         }
+        assert_eq!(
+            frame.matches("mol C12").count(),
+            1,
+            "live frame stacked a second copy:\n{frame}"
+        );
         assert_eq!(
             running.len(),
             1,

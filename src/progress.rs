@@ -59,18 +59,8 @@ struct Row {
     detail: String,
 }
 
-const POLLOUT: i16 = 0x4;
-
-#[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    revents: i16,
-}
-
 unsafe extern "C" {
     fn write(fd: i32, buf: *const c_void, n: usize) -> isize;
-    fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
 }
 
 fn lock(m: &Mutex<()>) -> MutexGuard<'_, ()> {
@@ -766,31 +756,13 @@ fn paint_board_locked(parts: &(Vec<String>, Vec<String>)) {
         return;
     }
     let prev = LIVE.load(Ordering::Relaxed);
-    let mut buf = Vec::new();
     if prev == 0 {
-        buf.extend_from_slice(b"\x1b[?25l");
-    } else {
-        move_to_first(&mut buf, prev);
+        // The single-line status spinner may still be on this row.
+        erase_shown();
     }
-    for (i, line) in lines.iter().enumerate() {
-        buf.push(b'\r');
-        buf.extend_from_slice(b"\x1b[2K");
-        buf.extend(line.as_bytes());
-        if i + 1 != lines.len() {
-            buf.push(b'\n');
-        }
-    }
-    if prev > lines.len() {
-        let extra = prev - lines.len();
-        for _ in 0..extra {
-            buf.push(b'\n');
-            buf.push(b'\r');
-            buf.extend_from_slice(b"\x1b[2K");
-        }
-        buf.extend(format!("\x1b[{extra}A").as_bytes());
-    }
+    let (buf, occupied) = repaint(prev, &lines, cols);
     raw_write(&buf);
-    LIVE.store(lines.len(), Ordering::Relaxed);
+    LIVE.store(occupied, Ordering::Relaxed);
     SHOWN.store(false, Ordering::Relaxed);
     WIDTH.store(0, Ordering::Relaxed);
 }
@@ -801,29 +773,79 @@ fn erase_live_locked() {
         erase_shown();
         return;
     }
-    let mut buf = Vec::new();
-    move_to_first(&mut buf, n);
-    for i in 0..n {
-        buf.push(b'\r');
-        buf.extend_from_slice(b"\x1b[2K");
-        if i + 1 != n {
-            buf.push(b'\n');
-        }
-    }
-    if n > 1 {
-        buf.extend(format!("\x1b[{}A", n - 1).as_bytes());
-    }
-    buf.push(b'\r');
-    buf.extend_from_slice(b"\x1b[?25h");
-    raw_write(&buf);
+    raw_write(&erase_board(n));
     LIVE.store(0, Ordering::Relaxed);
 }
 
-fn move_to_first(buf: &mut Vec<u8>, n: usize) {
-    if n > 1 {
-        buf.extend(format!("\x1b[{}A", n - 1).as_bytes());
+/// Bytes for one live frame.
+///
+/// Every row ends with `\r\n`, so the cursor sits on the next row and the
+/// upward move is exactly the number of rows occupied. Carriage return comes
+/// before cursor-up: Terminal.app and iTerm ignore `CSI A` while the cursor
+/// is in the deferred-wrap state at the last column, and the next frame is
+/// then printed under the previous one. `\x1b[J` clears whatever that move
+/// leaves below. Lines are clipped to `cols - 1` so a frame never ends in
+/// that wrap state.
+fn repaint(prev_rows: usize, lines: &[String], cols: usize) -> (Vec<u8>, usize) {
+    let cols = cols.max(2);
+    let clipped: Vec<String> = lines.iter().map(|line| clip_visible(line, cols)).collect();
+    let occupied = clipped
+        .iter()
+        .map(|line| row_span(line, cols))
+        .sum::<usize>()
+        .max(1);
+    let mut buf = Vec::new();
+    if prev_rows == 0 {
+        buf.extend_from_slice(b"\x1b[?25l");
+    } else {
+        buf.push(b'\r');
+        buf.extend(format!("\x1b[{prev_rows}A").as_bytes());
+        buf.extend_from_slice(b"\r\x1b[J");
     }
+    for line in &clipped {
+        buf.extend(line.as_bytes());
+        buf.extend_from_slice(b"\r\n");
+    }
+    (buf, occupied)
+}
+
+fn erase_board(rows: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
     buf.push(b'\r');
+    if rows > 0 {
+        buf.extend(format!("\x1b[{rows}A").as_bytes());
+    }
+    buf.extend_from_slice(b"\r\x1b[J\x1b[?25h");
+    buf
+}
+
+fn row_span(line: &str, cols: usize) -> usize {
+    let cols = cols.max(1);
+    let width = visual_width(line);
+    if width == 0 {
+        1
+    } else {
+        width.div_ceil(cols).max(1)
+    }
+}
+
+fn visual_width(text: &str) -> usize {
+    let mut n = 0usize;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next() == Some('[') {
+                for d in chars.by_ref() {
+                    if ('@'..='~').contains(&d) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        n += 1;
+    }
+    n
 }
 
 #[cfg(target_os = "linux")]
@@ -872,25 +894,19 @@ fn erase_bytes(plain: bool, width: usize) -> Vec<u8> {
 fn raw_write(buf: &[u8]) {
     let mut off = 0;
     while off < buf.len() {
-        if !stderr_writable() {
-            break;
-        }
         let n = unsafe { write(2, buf[off..].as_ptr().cast(), buf.len() - off) };
-        if n <= 0 {
-            break;
+        if n > 0 {
+            off += n as usize;
+            continue;
         }
-        off += n as usize;
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+        }
+        break;
     }
-}
-
-fn stderr_writable() -> bool {
-    let mut fd = PollFd {
-        fd: 2,
-        events: POLLOUT,
-        revents: 0,
-    };
-    let rc = unsafe { poll(&mut fd, 1, 0) };
-    rc > 0 && (fd.revents & POLLOUT) != 0
 }
 
 fn reset_state() {
@@ -1067,10 +1083,164 @@ mod tests {
     }
 
     #[test]
+    fn repaint_replaces_the_previous_frame() {
+        let first = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
+        let (bytes, rows) = repaint(0, &first, 40);
+        assert_eq!(rows, 3);
+        assert!(bytes.windows(6).any(|w| w == b"\x1b[?25l"));
+        let second = vec!["ALPHA".to_string(), "BETA".to_string(), "GAMMA".to_string()];
+        let (next, rows) = repaint(rows, &second, 40);
+        assert_eq!(rows, 3);
+        assert!(
+            next.windows(4).any(|w| w == b"\x1b[3A"),
+            "cursor-up missing: {next:?}"
+        );
+        assert!(
+            next.windows(3).any(|w| w == b"\x1b[J"),
+            "erase-down missing: {next:?}"
+        );
+        // Carriage return before cursor-up, so a deferred wrap cannot swallow it.
+        let up = next.windows(4).position(|w| w == b"\x1b[3A").unwrap();
+        assert_eq!(next[up - 1], b'\r');
+        let mut stream = bytes;
+        stream.extend(next);
+        for _ in 0..6 {
+            let (again, _) = repaint(3, &second, 40);
+            stream.extend(again);
+        }
+        let screen = emulate(&stream, 40, 24);
+        let text = screen_text(&screen);
+        assert_eq!(text.matches("ALPHA").count(), 1, "{text}");
+        assert_eq!(text.matches("alpha").count(), 0, "{text}");
+        assert_eq!(
+            screen.scrollback, 0,
+            "frames scrolled instead of overwriting"
+        );
+        assert!(text.contains("BETA") && text.contains("GAMMA"), "{text}");
+    }
+
+    #[test]
+    fn a_full_width_line_is_clipped_before_it_can_stick_the_cursor() {
+        let long = "x".repeat(40);
+        let (bytes, rows) = repaint(0, &[long], 10);
+        assert_eq!(rows, 1, "a clipped line occupies one row");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains('…'), "{text}");
+        assert_eq!(row_span(&clip_visible(&"y".repeat(30), 10), 10), 1);
+    }
+
+    #[test]
     fn clip_keeps_short_lines_and_marks_long_ones() {
         assert_eq!(clip_visible("abcd", 20), "abcd");
         let long = clip_visible(&"x".repeat(40), 10);
         assert!(long.contains('…'), "{long}");
         assert!(long.len() < 40, "{long}");
+    }
+
+    struct Term {
+        cells: Vec<Vec<char>>,
+        row: usize,
+        col: usize,
+        scrollback: usize,
+        height: usize,
+        width: usize,
+    }
+
+    fn emulate(bytes: &[u8], width: usize, height: usize) -> Term {
+        let mut term = Term {
+            cells: vec![Vec::new()],
+            row: 0,
+            col: 0,
+            scrollback: 0,
+            height,
+            width,
+        };
+        let text = String::from_utf8_lossy(bytes);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                    let mut num = String::new();
+                    let mut end = ' ';
+                    for d in chars.by_ref() {
+                        if d.is_ascii_digit() {
+                            num.push(d);
+                        } else if ('@'..='~').contains(&d) {
+                            end = d;
+                            break;
+                        }
+                    }
+                    let n = num.parse::<usize>().unwrap_or(1);
+                    if end == 'A' {
+                        term.row = term.row.saturating_sub(n.max(1));
+                    } else if end == 'J' {
+                        term.erase_down();
+                    } else if end == 'K' && (num == "2" || num.is_empty()) {
+                        if term.row < term.cells.len() {
+                            term.cells[term.row].clear();
+                        }
+                        term.col = 0;
+                    }
+                }
+                continue;
+            }
+            match c {
+                '\r' => term.col = 0,
+                '\n' => term.feed(),
+                _ => term.put(c),
+            }
+        }
+        term
+    }
+
+    impl Term {
+        fn feed(&mut self) {
+            self.row += 1;
+            self.col = 0;
+            while self.cells.len() <= self.row {
+                self.cells.push(Vec::new());
+            }
+            if self.row >= self.height {
+                let extra = self.row + 1 - self.height;
+                self.cells.drain(0..extra);
+                self.scrollback += extra;
+                self.row = self.height - 1;
+            }
+        }
+
+        fn put(&mut self, c: char) {
+            while self.cells.len() <= self.row {
+                self.cells.push(Vec::new());
+            }
+            let line = &mut self.cells[self.row];
+            if self.col < line.len() {
+                line[self.col] = c;
+            } else {
+                line.resize(self.col, ' ');
+                line.push(c);
+            }
+            self.col += 1;
+            if self.col >= self.width {
+                self.feed();
+            }
+        }
+
+        fn erase_down(&mut self) {
+            if self.row < self.cells.len() {
+                if self.col < self.cells[self.row].len() {
+                    self.cells[self.row].truncate(self.col);
+                }
+                self.cells.truncate(self.row + 1);
+            }
+        }
+    }
+
+    fn screen_text(term: &Term) -> String {
+        term.cells
+            .iter()
+            .map(|line| line.iter().collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }

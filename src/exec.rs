@@ -410,6 +410,10 @@ fn read_capped(mut r: Option<impl Read>, max: usize) -> Result<Vec<u8>, Vec<u8>>
                 }
                 buf.extend_from_slice(&tmp[..n]);
             }
+            // A signal during `leaks` (or any other child) interrupts the
+            // read. That is not EOF: treating it as one dropped the program's
+            // stdout and graded a correct run as empty output.
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return Ok(buf),
         }
     }

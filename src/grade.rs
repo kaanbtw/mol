@@ -468,7 +468,7 @@ fn grade_exercise(
                 } = case
                 {
                     tests.push(run_prog_case(
-                        name, &bin, args, stdin, fixtures, *expect, &work, timeout, false, None,
+                        name, &bin, args, stdin, fixtures, *expect, &work, timeout, false,
                     ));
                 }
             }
@@ -927,13 +927,7 @@ fn run_linked_case(
             }
         }
     };
-    let report = judge(name, &out, expected.as_bytes(), true, asan);
-    if asan {
-        let plain = work.join(format!("run-{name}"));
-        macos_leaks(report, Some(&plain), &arg_s, b"", work, timeout)
-    } else {
-        report
-    }
+    judge(name, &out, expected.as_bytes(), true, asan)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -947,7 +941,6 @@ fn run_prog_case(
     work: &Path,
     timeout: Duration,
     asan: bool,
-    leak_bin: Option<&Path>,
 ) -> TestReport {
     let cwd = work.join(format!("fx-{name}{}", if asan { "-asan" } else { "" }));
     if let Err(e) = fs::create_dir_all(&cwd) {
@@ -1022,38 +1015,7 @@ fn run_prog_case(
         }
     };
     let must_zero = false;
-    let report = judge(name, &out, &expected, must_zero, asan);
-    if asan {
-        macos_leaks(report, leak_bin, &arg_s, stdin, &cwd, timeout)
-    } else {
-        report
-    }
-}
-
-fn macos_leaks(
-    report: TestReport,
-    bin: Option<&Path>,
-    args: &[String],
-    stdin: &[u8],
-    cwd: &Path,
-    timeout: Duration,
-) -> TestReport {
-    if !cfg!(target_os = "macos") || report.status != Status::Pass {
-        return report;
-    }
-    let Some(bin) = bin.filter(|p| p.is_file()) else {
-        crate::leaks::note_once(crate::leaks::SKIP_FAILED);
-        return report;
-    };
-    let _flight = progress::LeakTool::enter();
-    match crate::leaks::check(bin, args, stdin, cwd, timeout) {
-        crate::leaks::Verdict::Clean | crate::leaks::Verdict::Skip(_) => report,
-        crate::leaks::Verdict::Leak { detail } => TestReport {
-            name: report.name,
-            status: Status::Asan,
-            detail,
-        },
-    }
+    judge(name, &out, &expected, must_zero, asan)
 }
 
 fn join_lines(args: &[String]) -> Vec<u8> {
@@ -1100,8 +1062,9 @@ fn judge(name: &str, out: &Output, expected: &[u8], must_zero: bool, asan: bool)
         ExitKind::Signal(_) => Status::Crash,
         ExitKind::Code(_) if asan_hit => Status::Asan,
         ExitKind::Code(c) if must_zero && *c != 0 && out.stdout == expected => Status::Fail,
-        ExitKind::Code(_) if out.stdout != expected && asan => Status::Asan,
-        ExitKind::Code(_) if out.stdout != expected => Status::Fail,
+        // The sanitizer rerun is not the output comparison. A different stdout
+        // with no sanitizer report must not turn a passing case into a failure.
+        ExitKind::Code(_) if out.stdout != expected && !asan => Status::Fail,
         ExitKind::Code(_) => Status::Pass,
     };
     // A functional crash under asan recheck is still an asan/crash failure.
@@ -1208,7 +1171,6 @@ fn rerun_asan(
             if matches!(ex.kind, Kind::Program) {
                 let bin = work.join("prog-asan");
                 link_objs(cc, &objs, &bin, true)?;
-                let plain = work.join("prog");
                 for case in ex.tests {
                     if let Case::Prog {
                         name,
@@ -1219,16 +1181,7 @@ fn rerun_asan(
                     } = case
                     {
                         tests.push(run_prog_case(
-                            name,
-                            &bin,
-                            args,
-                            stdin,
-                            fixtures,
-                            *expect,
-                            work,
-                            timeout,
-                            true,
-                            Some(&plain),
+                            name, &bin, args, stdin, fixtures, *expect, work, timeout, true,
                         ));
                     }
                 }
@@ -1292,7 +1245,6 @@ fn rerun_asan(
             };
             let bin = work.join("do-op-asan");
             link_objs(cc, &objs, &bin, true)?;
-            let plain = staged.join(ex.artifact);
             for case in ex.tests {
                 if let Case::Prog {
                     name,
@@ -1303,23 +1255,119 @@ fn rerun_asan(
                 } = case
                 {
                     tests.push(run_prog_case(
-                        name,
-                        &bin,
-                        args,
-                        stdin,
-                        fixtures,
-                        *expect,
-                        work,
-                        timeout,
-                        true,
-                        Some(&plain),
+                        name, &bin, args, stdin, fixtures, *expect, work, timeout, true,
                     ));
                 }
             }
         }
         Kind::Header => {}
     }
+    attach_sampled_leaks(ex, &mut tests, staged, work, timeout);
     Ok(tests)
+}
+
+struct LeakJob {
+    index: usize,
+    bin: PathBuf,
+    args: Vec<String>,
+    stdin: Vec<u8>,
+    cwd: PathBuf,
+}
+
+/// Output was already compared on the normal run. On macOS, `leaks --atExit`
+/// is a separate process and can only add a leak failure. A few cases per
+/// exercise are enough to catch a student allocation, and they run together.
+fn attach_sampled_leaks(
+    ex: &Exercise,
+    tests: &mut [TestReport],
+    staged: &Path,
+    work: &Path,
+    timeout: Duration,
+) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let passing: Vec<usize> = tests
+        .iter()
+        .enumerate()
+        .filter(|(_, test)| test.status == Status::Pass)
+        .map(|(i, _)| i)
+        .collect();
+    let chosen: Vec<usize> = crate::leaks::sample_indices(passing.len())
+        .into_iter()
+        .map(|i| passing[i])
+        .collect();
+    let jobs: Vec<LeakJob> = chosen
+        .into_iter()
+        .filter_map(|index| leak_job(ex, index, staged, work))
+        .collect();
+    if jobs.is_empty() {
+        return;
+    }
+    let verdicts: Vec<(usize, crate::leaks::Verdict)> = thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for job in &jobs {
+            handles.push(scope.spawn(|| {
+                let _flight = progress::LeakTool::enter();
+                let verdict =
+                    crate::leaks::check(&job.bin, &job.args, &job.stdin, &job.cwd, timeout);
+                (job.index, verdict)
+            }));
+        }
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    for (index, verdict) in verdicts {
+        let crate::leaks::Verdict::Leak { detail } = verdict else {
+            continue;
+        };
+        if let Some(slot) = tests.get_mut(index) {
+            if slot.status == Status::Pass {
+                *slot = TestReport {
+                    name: slot.name.clone(),
+                    status: Status::Asan,
+                    detail,
+                };
+            }
+        }
+    }
+}
+
+fn leak_job(ex: &Exercise, index: usize, staged: &Path, work: &Path) -> Option<LeakJob> {
+    let case = ex.tests.get(index)?;
+    match case {
+        Case::Func { name, args, .. } => {
+            let bin = work.join(format!("run-{name}"));
+            if !bin.is_file() {
+                return None;
+            }
+            Some(LeakJob {
+                index,
+                bin,
+                args: args.iter().map(|s| (*s).to_string()).collect(),
+                stdin: Vec::new(),
+                cwd: work.to_path_buf(),
+            })
+        }
+        Case::Prog {
+            name, args, stdin, ..
+        } => {
+            let bin = match ex.kind {
+                Kind::Program => work.join("prog"),
+                Kind::Make => staged.join(ex.artifact),
+                _ => return None,
+            };
+            if !bin.is_file() {
+                return None;
+            }
+            Some(LeakJob {
+                index,
+                bin,
+                args: args.iter().map(|s| (*s).to_string()).collect(),
+                stdin: stdin.to_vec(),
+                cwd: work.join(format!("fx-{name}")),
+            })
+        }
+    }
 }
 
 /// Touch `cc` so a missing compiler surfaces in `grade`.
@@ -1331,6 +1379,28 @@ fn _cc_version(cc: &Cc) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sanitizer_rerun_does_not_grade_output() {
+        use crate::exec::{ExitKind, Output};
+        use crate::model::Status;
+        let out = Output {
+            kind: ExitKind::Code(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        let ignored = super::judge("a1", &out, b"a\n", false, true);
+        assert_eq!(ignored.status, Status::Pass);
+        let plain = super::judge("a1", &out, b"a\n", false, false);
+        assert_eq!(plain.status, Status::Fail);
+        let reported = Output {
+            kind: ExitKind::Code(1),
+            stdout: Vec::new(),
+            stderr: b"ERROR: AddressSanitizer: heap-buffer-overflow".to_vec(),
+        };
+        let hit = super::judge("a1", &reported, b"a\n", false, true);
+        assert_eq!(hit.status, Status::Asan);
+    }
+
     #[test]
     fn sanitizer_leak_flag_matches_the_platform() {
         let opts = super::asan_env()[0].1;

@@ -50,11 +50,7 @@ pub fn check(bin: &Path, args: &[String], stdin: &[u8], cwd: &Path, timeout: Dur
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut leak_args = Vec::with_capacity(args.len() + 3);
-    leak_args.push("--atExit".to_string());
-    leak_args.push("--".to_string());
-    leak_args.push(bin.display().to_string());
-    leak_args.extend(args.iter().cloned());
+    let leak_args = at_exit_args(bin, args);
     let out = match exec::run(RunSpec {
         program: &tool,
         arg0: None,
@@ -327,6 +323,36 @@ fn is_allocator(symbol: &str) -> bool {
     NAMES.contains(&base) || base.starts_with("_malloc") || base.starts_with("szone_")
 }
 
+/// `leaks --atExit -- <bin> <args...>` so the child has the same argv tail the
+/// normal run does. `argv[0]` is the binary path, which is also what a normal
+/// `Command::new(bin)` uses, except for the program-name exercise that
+/// overrides argv[0]. That override is not available through `leaks`; the
+/// leak pass never compares stdout, so the name check stays on the normal run.
+pub fn at_exit_args(bin: &Path, args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len() + 3);
+    out.push("--atExit".to_string());
+    out.push("--".to_string());
+    out.push(bin.display().to_string());
+    out.extend(args.iter().cloned());
+    out
+}
+
+/// At most three positions: the first item, the middle, and the last.
+/// Leak checks use this so a module does not pay for `leaks` on every case.
+pub fn sample_indices(n: usize) -> Vec<usize> {
+    match n {
+        0 => Vec::new(),
+        1 => vec![0],
+        2 => vec![0, 1],
+        _ => {
+            let mut v = vec![0, n / 2, n - 1];
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+    }
+}
+
 fn which(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         return Some(PathBuf::from(name));
@@ -344,6 +370,29 @@ fn which(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_exit_keeps_the_program_path_and_args() {
+        let args = at_exit_args(Path::new("/tmp/prog"), &["a".into(), "b".into()]);
+        assert_eq!(
+            args,
+            vec![
+                "--atExit".to_string(),
+                "--".to_string(),
+                "/tmp/prog".to_string(),
+                "a".to_string(),
+                "b".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn samples_cover_the_ends_without_checking_every_case() {
+        assert!(sample_indices(0).is_empty());
+        assert_eq!(sample_indices(1), vec![0]);
+        assert_eq!(sample_indices(2), vec![0, 1]);
+        assert_eq!(sample_indices(12), vec![0, 6, 11]);
+    }
 
     #[test]
     fn direct_malloc_in_the_binary_is_a_leak() {
