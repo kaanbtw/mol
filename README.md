@@ -4,13 +4,17 @@
 
 ## Install
 
-From a clone of this repo (no network access required):
+```sh
+curl -fsSL https://raw.githubusercontent.com/kaanbtw/mol/main/install.sh | sh
+```
+
+That downloads the latest release for this machine (macOS Intel or Apple Silicon, Linux x86_64 or arm64), installs `mol` to `~/.local/bin`, and puts the test data in `~/.mol`. If `~/.local/bin` is not already on `PATH`, the script adds it to `~/.bashrc` and `~/.zshrc`. If no release binary matches this platform, it builds from source with cargo.
+
+From a clone of this repo:
 
 ```sh
 ./install.sh
 ```
-
-That builds the release binary, installs it to `~/.local/bin/mol`, and keeps its cache under `~/.mol`. If `~/.local/bin` is not already on `PATH`, the script adds it to `~/.bashrc` and `~/.zshrc`.
 
 Remove it with `./uninstall.sh` or `mol uninstall`.
 

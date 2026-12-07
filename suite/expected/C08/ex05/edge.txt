@@ -1,0 +1,7 @@
+hi
+-42
+HI
+END
+abcd
+100
+copy

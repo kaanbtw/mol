@@ -661,6 +661,29 @@ int main(void){ft_print_combn(9);return 0;}
 ''', comb_text(9).encode())
 
 
+def print_input_counts(exercises) -> None:
+    from collections import defaultdict
+    mods = defaultdict(lambda: {"mains": 0, "inputs": 0, "exercises": 0})
+    for ex in exercises:
+        mods[ex.module]["exercises"] += 1
+        for test in ex.tests:
+            mods[ex.module]["mains"] += 1
+            if "inputs" in test:
+                mods[ex.module]["inputs"] += test["inputs"]
+            elif test["kind"] == "func":
+                data = Path(test["exp"]).read_bytes()
+                mods[ex.module]["inputs"] += max(1, data.count(b"\n"))
+            else:
+                mods[ex.module]["inputs"] += 1
+    total_m = total_i = 0
+    for name in sorted(mods):
+        row = mods[name]
+        total_m += row["mains"]
+        total_i += row["inputs"]
+        print(f"{name} exercises={row['exercises']} mains={row['mains']} inputs={row['inputs']}")
+    print(f"TOTAL mains={total_m} inputs={total_i}")
+
+
 # The rest of the builders live in build_suite_rest.py and are imported.
 if __name__ == "__main__":
     from build_suite_rest import build_rest
@@ -671,6 +694,11 @@ if __name__ == "__main__":
     EXERCISES.clear()
     build_c00()
     build_rest(Ex, add_func_checked, add_prog_checked, add_lib_func, H)
+    from expand_edges import expand
+    from expand_more import expand_more
+    expand(EXERCISES, add_func_checked, add_prog_checked)
+    expand_more(EXERCISES, add_func_checked)
     emit(EXERCISES, ROOT)
     wrongs(REF, WRONG)
     print(f"generated {len(EXERCISES)} exercises")
+    print_input_counts(EXERCISES)
