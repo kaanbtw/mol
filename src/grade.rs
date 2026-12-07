@@ -153,6 +153,7 @@ fn func_cases(ex: &Exercise) -> usize {
         .count()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn grade_module(
     cc: &Cc,
     cache: &Cache,
