@@ -563,6 +563,156 @@ fn has_spinner(text: &str) -> bool {
     text.chars().any(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(c))
 }
 
+/// Screens as they stood just before each cursor-up, plus the final screen.
+/// A repaint starts by jumping back to the first live line, so the buffer at
+/// that moment is the previous frame.
+fn terminal_frames(bytes: &[u8]) -> Vec<String> {
+    let mut lines: Vec<Vec<char>> = vec![Vec::new()];
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut frames = Vec::new();
+    let text = String::from_utf8_lossy(bytes);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                let mut num = String::new();
+                let mut end = ' ';
+                for d in chars.by_ref() {
+                    if d.is_ascii_digit() {
+                        num.push(d);
+                    } else if ('@'..='~').contains(&d) {
+                        end = d;
+                        break;
+                    }
+                }
+                let n = num.parse::<usize>().unwrap_or(1);
+                if end == 'A' && n > 0 {
+                    frames.push(frame_text(&lines));
+                    row = row.saturating_sub(n.max(1));
+                } else if end == 'K' {
+                    while lines.len() <= row {
+                        lines.push(Vec::new());
+                    }
+                    if num == "2" || num.is_empty() {
+                        lines[row].clear();
+                        if num == "2" {
+                            col = 0;
+                        }
+                    } else if col < lines[row].len() {
+                        lines[row].truncate(col);
+                    }
+                }
+            }
+            continue;
+        }
+        match c {
+            '\r' => col = 0,
+            '\n' => {
+                row += 1;
+                col = 0;
+                while lines.len() <= row {
+                    lines.push(Vec::new());
+                }
+            }
+            _ => {
+                while lines.len() <= row {
+                    lines.push(Vec::new());
+                }
+                let line = &mut lines[row];
+                if col < line.len() {
+                    line[col] = c;
+                } else {
+                    line.resize(col, ' ');
+                    line.push(c);
+                }
+                col += 1;
+            }
+        }
+    }
+    frames.push(frame_text(&lines));
+    frames
+}
+
+fn frame_text(lines: &[Vec<char>]) -> String {
+    lines
+        .iter()
+        .map(|line| line.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn exercise_rows(frame: &str) -> Vec<&str> {
+    let mut rows = Vec::new();
+    for line in frame.lines() {
+        if line.trim() == "details" {
+            break;
+        }
+        if exercise_id(line).is_some() {
+            rows.push(line);
+        }
+    }
+    rows
+}
+
+fn exercise_id(line: &str) -> Option<&str> {
+    line.split_whitespace().find(|w| {
+        w.len() == 4 && w.starts_with("ex") && w.as_bytes()[2..].iter().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn assert_spinners_are_sequential(raw: &[u8]) {
+    let frames = terminal_frames(raw);
+    let mut spun = Vec::new();
+    for frame in &frames {
+        let rows = exercise_rows(frame);
+        let running: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| has_spinner(line))
+            .map(|(i, _)| i)
+            .collect();
+        if running.is_empty() {
+            continue;
+        }
+        assert_eq!(
+            running.len(),
+            1,
+            "more than one exercise spinning:\n{frame}"
+        );
+        let i = running[0];
+        for line in &rows[..i] {
+            assert!(
+                line.contains("pass") || line.contains("fail"),
+                "earlier exercise still pending:\n{line}\n{frame}"
+            );
+        }
+        for line in &rows[i + 1..] {
+            assert!(
+                line.contains('·'),
+                "later exercise already resolved:\n{line}\n{frame}"
+            );
+        }
+        let id = exercise_id(rows[i]).expect("running row");
+        if spun.last().map(String::as_str) != Some(id) {
+            spun.push(id.to_string());
+        }
+    }
+    assert!(
+        spun.first().map(String::as_str) == Some("ex00"),
+        "ex00 never spun: {spun:?}"
+    );
+    assert!(
+        spun.len() >= 2,
+        "spinner never moved to the next exercise: {spun:?}"
+    );
+    assert!(
+        spun.windows(2).all(|pair| pair[0] < pair[1]),
+        "spinner moved backwards: {spun:?}"
+    );
+}
+
 fn open_pty() -> (fs::File, fs::File) {
     extern "C" {
         fn openpty(
@@ -697,6 +847,7 @@ fn terminal_shows_progress_without_changing_the_report() {
         raw_text.chars().any(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(c)),
         "expected a spinner next to an exercise in {raw_text:?}"
     );
+    assert_spinners_are_sequential(&raw);
     let vis = terminal_text(&raw);
     assert!(vis.contains("mol C12"), "{vis}");
     assert!(vis.contains("100"), "{vis}");

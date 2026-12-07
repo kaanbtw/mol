@@ -20,6 +20,11 @@ use crate::render::{self, Theme};
 use crate::support::{BTREE_CREATE, CREATE_ELEM, STOCK_HEADER};
 use crate::util::{self, truncate_bytes};
 
+/// How long the current exercise's spinner stays up on a terminal before its
+/// result may replace it. Fast exercises would otherwise flip within one
+/// redraw (80ms) and look like they never ran. Pipes and `NO_COLOR` skip this.
+const TURN_FLOOR: Duration = Duration::from_millis(100);
+
 const ASAN_ENV_LINUX: &[(&str, &str)] = &[(
     "ASAN_OPTIONS",
     "detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=0",
@@ -178,8 +183,10 @@ fn grade_module(
     let mut stopped = false;
     if opts.strict || opts.jobs <= 1 {
         for (i, ex) in exercises.iter().enumerate() {
+            let turn = Instant::now();
             progress::exercise_begin(module, ex.id);
             let rep = grade_exercise(cc, cache, scratch, dir, ex);
+            hold_turn(watch, turn);
             let pass = rep.full_pass();
             note_exercise(opts.lang, module, name_w, i, &rep, watch, pipe);
             out.push(rep);
@@ -195,6 +202,17 @@ fn grade_module(
         let (tx, rx) = std::sync::mpsc::channel();
         let next = &next;
         let exercises = &exercises;
+        // Workers still grade ahead of the cursor. The screen does not: only
+        // the earliest unfinished exercise shows a spinner, and its line flips
+        // to a result before the next spinner starts. The channel is read
+        // inside the scope. Waiting until the scope joined used to apply every
+        // result in one burst, which is why the list resolved all at once.
+        let mut slots: Vec<Option<ExReport>> = (0..n).map(|_| None).collect();
+        let mut shown = 0usize;
+        let mut turn = Instant::now();
+        if n > 0 {
+            progress::exercise_begin(module, exercises[0].id);
+        }
         thread::scope(|scope| {
             for _ in 0..jobs {
                 let tx = tx.clone();
@@ -203,18 +221,31 @@ fn grade_module(
                     if i >= n {
                         break;
                     }
-                    progress::exercise_begin(module, exercises[i].id);
                     let rep = grade_exercise(cc, cache, scratch, dir, exercises[i]);
                     let _ = tx.send((i, rep));
                 });
             }
+            drop(tx);
+            while shown < n {
+                if slots[shown].is_none() {
+                    match rx.recv() {
+                        Ok((i, rep)) if i < n => slots[i] = Some(rep),
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                    continue;
+                }
+                hold_turn(watch, turn);
+                if let Some(rep) = slots[shown].as_ref() {
+                    note_exercise(opts.lang, module, name_w, shown, rep, watch, pipe);
+                }
+                shown += 1;
+                if shown < n {
+                    progress::exercise_begin(module, exercises[shown].id);
+                    turn = Instant::now();
+                }
+            }
         });
-        drop(tx);
-        let mut slots: Vec<Option<ExReport>> = (0..n).map(|_| None).collect();
-        while let Ok((i, rep)) = rx.recv() {
-            note_exercise(opts.lang, module, name_w, i, &rep, watch, pipe);
-            slots[i] = Some(rep);
-        }
         for r in slots.into_iter().flatten() {
             out.push(r);
         }
@@ -227,6 +258,19 @@ fn grade_module(
     };
     pipe.end(opts.lang, &report);
     report
+}
+
+fn hold_turn(watch: bool, started: Instant) {
+    if !watch {
+        return;
+    }
+    while started.elapsed() < TURN_FLOOR {
+        if exec::interrupted() {
+            return;
+        }
+        let left = TURN_FLOOR.saturating_sub(started.elapsed());
+        thread::sleep(left.min(Duration::from_millis(20)));
+    }
 }
 
 fn note_exercise(
