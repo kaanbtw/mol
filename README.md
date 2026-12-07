@@ -23,6 +23,7 @@ Remove it with `./uninstall.sh` or `mol uninstall`.
 ```sh
 mol                  # module detected from the current directory
 mol C07              # grade C07 in the current directory
+mol ex00 [ex03 ...]  # grade only those exercises
 mol run C07 --path projects/c07 --strict
 mol --lang fr
 mol lang es          # remember the language

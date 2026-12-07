@@ -180,6 +180,123 @@ fn wrong_solutions_are_caught() {
     let _ = fs::remove_dir_all(&data);
 }
 
+fn same_exercise(a: &mol::model::ExReport, b: &mol::model::ExReport) {
+    assert_eq!(a.id, b.id);
+    assert_eq!(a.name, b.name);
+    assert_eq!(a.earned, b.earned);
+    assert_eq!(a.total, b.total);
+    assert_eq!(a.warnings, b.warnings);
+    assert_eq!(a.forbidden, b.forbidden);
+    assert_eq!(a.tests.len(), b.tests.len());
+    for (left, right) in a.tests.iter().zip(&b.tests) {
+        assert_eq!(left.name, right.name);
+        assert_eq!(left.status, right.status);
+        assert_eq!(left.detail, right.detail);
+    }
+}
+
+fn cache_objects(data: &Path) -> usize {
+    let cache = data.join("cache");
+    if !cache.is_dir() {
+        return 0;
+    }
+    fs::read_dir(&cache)
+        .unwrap()
+        .filter(|ent| {
+            ent.as_ref()
+                .ok()
+                .and_then(|e| e.path().extension().map(|ext| ext == "o"))
+                .unwrap_or(false)
+        })
+        .count()
+}
+
+#[test]
+fn single_exercise_matches_full_run_and_skips_the_rest() {
+    let base = temp_dir("one-ex");
+    copy_dir(&root().join("suite/reference/C00"), &base.join("C00"));
+    let data = temp_dir("one-ex-data");
+    let only = grade(&opts(
+        &base.join("C00"),
+        &data,
+        &["C00"],
+        &["EX00", "ex0"],
+        false,
+    ))
+    .unwrap();
+    assert_eq!(only[0].exercises.len(), 1);
+    assert_eq!(only[0].exercises[0].id, "ex00");
+    let one_objects = cache_objects(&data);
+    assert!(one_objects > 0, "ex00 should cache its test mains");
+
+    let two = grade(&opts(
+        &base.join("C00"),
+        &data,
+        &["C00"],
+        &["ex03", "ex00"],
+        false,
+    ))
+    .unwrap();
+    assert_eq!(
+        two[0]
+            .exercises
+            .iter()
+            .map(|ex| ex.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ex00", "ex03"]
+    );
+    assert!(cache_objects(&data) > one_objects);
+
+    let full = grade(&opts(&base.join("C00"), &data, &["C00"], &[], false)).unwrap();
+    assert!(full[0].exercises.len() > two[0].exercises.len());
+    for ex in &two[0].exercises {
+        let from_full = full[0]
+            .exercises
+            .iter()
+            .find(|item| item.id == ex.id)
+            .unwrap();
+        same_exercise(from_full, ex);
+    }
+    same_exercise(&full[0].exercises[0], &only[0].exercises[0]);
+
+    for id in [
+        "ex01", "ex02", "ex03", "ex04", "ex05", "ex06", "ex07", "ex08",
+    ] {
+        fs::remove_dir_all(base.join("C00").join(id)).unwrap();
+    }
+    let alone = grade(&opts(&base.join("C00"), &data, &[], &["ex00"], false)).unwrap();
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0].exercises.len(), 1);
+    same_exercise(&full[0].exercises[0], &alone[0].exercises[0]);
+
+    let err = grade(&opts(&base.join("C00"), &data, &["C00"], &["ex17"], false)).unwrap_err();
+    let valid = err.split("valid: ").nth(1).expect(&err);
+    assert!(err.contains("unknown exercise `ex17`"), "{err}");
+    assert!(valid.split_whitespace().any(|id| id == "ex00"), "{err}");
+    assert!(valid.split_whitespace().any(|id| id == "ex08"), "{err}");
+    assert!(!valid.split_whitespace().any(|id| id == "ex09"), "{err}");
+    assert!(!valid.split_whitespace().any(|id| id == "ex17"), "{err}");
+
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&data);
+}
+
+#[test]
+fn exercise_filter_skips_modules_that_lack_it() {
+    let base = temp_dir("skip-mod");
+    copy_dir(&root().join("suite/reference/C00"), &base.join("C00"));
+    copy_dir(&root().join("suite/reference/C04"), &base.join("C04"));
+    let data = temp_dir("skip-mod-data");
+    let reports = grade(&opts(&base, &data, &["C00", "C04"], &["ex08"], false)).unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].module, "C00");
+    assert_eq!(reports[0].exercises.len(), 1);
+    assert_eq!(reports[0].exercises[0].id, "ex08");
+    assert!(reports[0].exercises[0].full_pass(), "{}", explain(&reports));
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&data);
+}
+
 #[test]
 fn strict_stops_on_first_failure() {
     let base = temp_dir("strict");

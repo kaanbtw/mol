@@ -81,6 +81,7 @@ fn main() -> ExitCode {
         },
         Cmd::Grade {
             modules,
+            exercises,
             path,
             strict,
             lang: lang_flag,
@@ -96,7 +97,7 @@ fn main() -> ExitCode {
                 strict,
                 lang,
                 data_dir: data,
-                only: Vec::new(),
+                only: exercises,
                 jobs,
             };
             match grade(&opts) {

@@ -149,6 +149,30 @@ pub fn canon_module(raw: &str) -> Option<String> {
     Some(format!("C{n:02}"))
 }
 
+/// `ex00`, `EX00`, and `ex0` are exercise names. A bare number is not: `0` and
+/// `03` already select modules C00 and C03.
+pub fn looks_like_exercise(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("ex") else {
+        return false;
+    };
+    rest.is_empty() || rest.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Canonical `exNN`, or `None` when `raw` is not an exercise name mol can use.
+pub fn canon_exercise(raw: &str) -> Option<String> {
+    if !looks_like_exercise(raw) {
+        return None;
+    }
+    let lower = raw.trim().to_ascii_lowercase();
+    let digits = lower.strip_prefix("ex").unwrap_or("");
+    if digits.is_empty() || digits.len() > 2 {
+        return None;
+    }
+    let n: u32 = digits.parse().ok()?;
+    Some(format!("ex{n:02}"))
+}
+
 pub fn truncate_bytes(data: &[u8], max: usize) -> String {
     let slice = if data.len() > max { &data[..max] } else { data };
     let mut s = String::new();
@@ -199,5 +223,22 @@ mod tests {
         assert_eq!(canon_module("C13").as_deref(), Some("C13"));
         assert_eq!(canon_module("14"), None);
         assert_eq!(canon_module("ex00"), None);
+        assert_eq!(canon_module("0").as_deref(), Some("C00"));
+        assert_eq!(canon_module("03").as_deref(), Some("C03"));
+    }
+
+    #[test]
+    fn exercise_names() {
+        assert_eq!(canon_exercise("ex00").as_deref(), Some("ex00"));
+        assert_eq!(canon_exercise("EX3").as_deref(), Some("ex03"));
+        assert_eq!(canon_exercise("ex0").as_deref(), Some("ex00"));
+        assert_eq!(canon_exercise("0"), None);
+        assert_eq!(canon_exercise("03"), None);
+        assert_eq!(canon_exercise("ex"), None);
+        assert_eq!(canon_exercise("ex100"), None);
+        assert!(looks_like_exercise("ex99"));
+        assert!(looks_like_exercise("ex"));
+        assert!(!looks_like_exercise("03"));
+        assert!(!looks_like_exercise("example"));
     }
 }

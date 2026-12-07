@@ -37,13 +37,8 @@ fn asan_env() -> &'static [(&'static str, &'static str)] {
 }
 
 pub fn grade(opts: &GradeOpts) -> Result<Vec<ModuleReport>, String> {
-    let _ui = progress::Session::begin(opts.lang);
-    progress::checking_compiler();
-    let cc = Cc::detect()?;
-    progress::compiler_ready();
-    let cache = Cache::new(&opts.data_dir);
-    let scratch = Scratch::new().map_err(|e| format!("scratch: {e}"))?;
-    let modules = if opts.modules.is_empty() {
+    let only = normalize_only(&opts.only)?;
+    let mut modules = if opts.modules.is_empty() {
         detect::detect(&opts.root)
     } else {
         opts.modules
@@ -57,10 +52,30 @@ pub fn grade(opts: &GradeOpts) -> Result<Vec<ModuleReport>, String> {
             opts.root.display()
         ));
     }
+    if !only.is_empty() {
+        let missing: Vec<&str> = only
+            .iter()
+            .filter(|id| !modules.iter().any(|module| module_has(module, id)))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(detect::unknown_exercise_message(
+                &missing,
+                &detect::exercise_ids_for(&modules),
+            ));
+        }
+        modules.retain(|module| only.iter().any(|id| module_has(module, id)));
+    }
+    let _ui = progress::Session::begin(opts.lang);
+    progress::checking_compiler();
+    let cc = Cc::detect()?;
+    progress::compiler_ready();
+    let cache = Cache::new(&opts.data_dir);
+    let scratch = Scratch::new().map_err(|e| format!("scratch: {e}"))?;
     let prepare_total = modules
         .iter()
         .map(|module| {
-            selected(module, &opts.only)
+            selected(module, &only)
                 .iter()
                 .map(|ex| func_cases(ex))
                 .sum::<usize>()
@@ -76,10 +91,32 @@ pub fn grade(opts: &GradeOpts) -> Result<Vec<ModuleReport>, String> {
             scratch.path(),
             &dir,
             &module,
+            &only,
             opts,
         ));
     }
     Ok(reports)
+}
+
+fn normalize_only(only: &[String]) -> Result<Vec<String>, String> {
+    let known = detect::known_exercise_ids();
+    let mut out = Vec::new();
+    for raw in only {
+        let Some(id) = util::canon_exercise(raw) else {
+            return Err(detect::unknown_exercise_message(&[raw.as_str()], &known));
+        };
+        if !known.contains(&id.as_str()) {
+            return Err(detect::unknown_exercise_message(&[raw.as_str()], &known));
+        }
+        if !out.iter().any(|e| e == &id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+fn module_has(module: &str, id: &str) -> bool {
+    detect::by_module(module).iter().any(|ex| ex.id == id)
 }
 
 fn selected(module: &str, only: &[String]) -> Vec<&'static Exercise> {
@@ -103,10 +140,11 @@ fn grade_module(
     scratch: &Path,
     dir: &Path,
     module: &str,
+    only: &[String],
     opts: &GradeOpts,
 ) -> ModuleReport {
     let started = Instant::now();
-    let exercises = selected(module, &opts.only);
+    let exercises = selected(module, only);
     progress::begin_module(module, exercises.len());
     let mut out = Vec::with_capacity(exercises.len());
     let mut stopped = false;

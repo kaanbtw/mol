@@ -18,6 +18,43 @@ pub fn known_modules() -> Vec<&'static str> {
     v
 }
 
+/// Exercise ids in catalog order, without duplicates (`ex00` … `ex17`).
+pub fn known_exercise_ids() -> Vec<&'static str> {
+    let mut v = Vec::new();
+    for e in EXERCISES {
+        if !v.contains(&e.id) {
+            v.push(e.id);
+        }
+    }
+    v
+}
+
+pub fn exercise_ids_for(modules: &[String]) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    for module in modules {
+        for e in by_module(module) {
+            if !v.contains(&e.id) {
+                v.push(e.id);
+            }
+        }
+    }
+    v
+}
+
+pub fn unknown_exercise_message(names: &[&str], valid: &[&str]) -> String {
+    let quoted = names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let label = if names.len() == 1 {
+        "exercise"
+    } else {
+        "exercises"
+    };
+    format!("unknown {label} {quoted}\nvalid: {}", valid.join(" "))
+}
+
 /// Folder name `C07`, or a directory that contains `C00`…`C13`, or the module
 /// whose turn-in files match the `exNN` tree best.
 pub fn detect(root: &Path) -> Vec<String> {
