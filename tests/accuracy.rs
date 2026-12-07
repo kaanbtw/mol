@@ -476,6 +476,7 @@ fn cli_version_lang_cache_and_detect() {
 /// A pty turns each `\n` into `\r\n`, so carriage return only moves the cursor.
 fn terminal_text(bytes: &[u8]) -> String {
     let mut lines: Vec<Vec<char>> = vec![Vec::new()];
+    let mut row = 0usize;
     let mut col = 0usize;
     let text = String::from_utf8_lossy(bytes);
     let mut chars = text.chars().peekable();
@@ -483,18 +484,32 @@ fn terminal_text(bytes: &[u8]) -> String {
         if c == '\u{1b}' {
             if chars.peek() == Some(&'[') {
                 chars.next();
+                let mut num = String::new();
                 let mut end = ' ';
                 for d in chars.by_ref() {
-                    if ('@'..='~').contains(&d) {
+                    if d.is_ascii_digit() {
+                        num.push(d);
+                    } else if ('@'..='~').contains(&d) {
                         end = d;
                         break;
                     }
                 }
-                if end == 'K' {
-                    if let Some(line) = lines.last_mut() {
-                        line.clear();
+                let n = num.parse::<usize>().unwrap_or(1);
+                if end == 'A' {
+                    row = row.saturating_sub(n.max(1));
+                } else if end == 'K' {
+                    while lines.len() <= row {
+                        lines.push(Vec::new());
                     }
-                    col = 0;
+                    // `2K` clears the whole line. A bare `K` clears to the end.
+                    if num == "2" || num.is_empty() {
+                        lines[row].clear();
+                        if num == "2" {
+                            col = 0;
+                        }
+                    } else if col < lines[row].len() {
+                        lines[row].truncate(col);
+                    }
                 }
             }
             continue;
@@ -502,11 +517,17 @@ fn terminal_text(bytes: &[u8]) -> String {
         match c {
             '\r' => col = 0,
             '\n' => {
-                lines.push(Vec::new());
+                row += 1;
                 col = 0;
+                while lines.len() <= row {
+                    lines.push(Vec::new());
+                }
             }
             _ => {
-                let line = lines.last_mut().unwrap();
+                while lines.len() <= row {
+                    lines.push(Vec::new());
+                }
+                let line = &mut lines[row];
                 if col < line.len() {
                     line[col] = c;
                 } else {
@@ -522,6 +543,15 @@ fn terminal_text(bytes: &[u8]) -> String {
         .map(|line| line.into_iter().collect::<String>())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[test]
+fn terminal_text_rewrites_a_block_in_place() {
+    let raw = b"SPIN\nkeep\x1b[1A\r\x1b[2Kpass";
+    let vis = terminal_text(raw);
+    assert!(vis.contains("pass"), "{vis}");
+    assert!(!vis.contains("SPIN"), "{vis}");
+    assert!(vis.contains("keep"), "{vis}");
 }
 
 fn has_spinner(text: &str) -> bool {
@@ -653,6 +683,14 @@ fn terminal_shows_progress_without_changing_the_report() {
             || raw_text.contains("Grading")
             || raw_text.contains("Checking compiler"),
         "expected a progress line in {raw_text:?}"
+    );
+    assert!(
+        raw_text.contains("ex00"),
+        "expected the exercise list in {raw_text:?}"
+    );
+    assert!(
+        raw_text.chars().any(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(c)),
+        "expected a spinner next to an exercise in {raw_text:?}"
     );
     let vis = terminal_text(&raw);
     assert!(vis.contains("mol C12"), "{vis}");

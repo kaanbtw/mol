@@ -1,11 +1,11 @@
-//! One-line terminal progress for a grade.
+//! Terminal progress for a grade.
 //!
-//! The report is written only after grading returns. A first run compiles every
-//! uncached test main before that, and a warm run still links and executes the
-//! suite, so a terminal would otherwise look frozen. A background thread
-//! redraws a single stderr line a few times a second. Grading threads only
-//! store counters. Stderr that is not a terminal gets nothing. A non-empty
-//! `NO_COLOR` skips ANSI erase sequences and overwrites with spaces instead.
+//! On a color terminal, every exercise is listed as soon as the run knows it.
+//! A spinner sits beside the ones being tested, queued rows stay dim, and a
+//! finished row becomes a pass or fail in place. Failure details grow under
+//! that list. The whole block is erased when grading returns so the report can
+//! take its place. `NO_COLOR` keeps the single-line status (no ANSI). Stderr
+//! that is not a terminal gets none of this; result lines are printed instead.
 
 use std::ffi::c_void;
 use std::io::{self, IsTerminal};
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use crate::lang::{tr, Lang};
 
-const SHOW_AFTER: Duration = Duration::from_millis(200);
+const SHOW_AFTER: Duration = Duration::from_millis(20);
 const FRAME: Duration = Duration::from_millis(80);
 const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -43,6 +43,21 @@ static EX_DONE: AtomicUsize = AtomicUsize::new(0);
 static EX_TOTAL: AtomicUsize = AtomicUsize::new(0);
 static LEAK_TOOL: AtomicUsize = AtomicUsize::new(0);
 static MODULE: Mutex<String> = Mutex::new(String::new());
+static BOARD: Mutex<Vec<Row>> = Mutex::new(Vec::new());
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static STREAMED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone)]
+struct Row {
+    module: String,
+    id: String,
+    name: String,
+    name_w: usize,
+    /// 0 pending, 1 running, 2 finished.
+    state: u8,
+    summary: String,
+    detail: String,
+}
 
 const POLLOUT: i16 = 0x4;
 
@@ -128,14 +143,89 @@ impl Drop for Session {
 pub fn on_interrupt() {
     INTERRUPT.store(true, Ordering::Relaxed);
     STOP.store(true, Ordering::Relaxed);
-    if !ENABLED.load(Ordering::Relaxed) && !SHOWN.load(Ordering::Relaxed) {
+    if !ENABLED.load(Ordering::Relaxed)
+        && !SHOWN.load(Ordering::Relaxed)
+        && LIVE.load(Ordering::Relaxed) == 0
+    {
         return;
     }
     // Never block the signal thread behind a terminal write. Ctrl-C still exits 130.
     let Ok(_guard) = WRITE.try_lock() else {
         return;
     };
-    erase_shown();
+    erase_live_locked();
+}
+
+/// The process already wrote the report to stdout, so `main` must not write it again.
+pub fn streamed() -> bool {
+    STREAMED.load(Ordering::Relaxed)
+}
+
+pub fn mark_streamed() {
+    STREAMED.store(true, Ordering::Relaxed);
+}
+
+/// Color terminal: the exercise list is redrawn in place.
+pub fn board_on() -> bool {
+    enabled() && !PLAIN.load(Ordering::Relaxed)
+}
+
+pub fn arm_roster(items: &[(&str, &str, &str)]) {
+    if !board_on() {
+        return;
+    }
+    let mut width: Vec<(String, usize)> = Vec::new();
+    for (module, _, name) in items {
+        let n = name.chars().count();
+        if let Some(slot) = width.iter_mut().find(|(m, _)| m == module) {
+            slot.1 = slot.1.max(n);
+        } else {
+            width.push(((*module).to_string(), n));
+        }
+    }
+    let rows = items
+        .iter()
+        .map(|(module, id, name)| Row {
+            name_w: width
+                .iter()
+                .find(|(m, _)| m == module)
+                .map(|(_, w)| *w)
+                .unwrap_or(0),
+            module: (*module).to_string(),
+            id: (*id).to_string(),
+            name: (*name).to_string(),
+            state: 0,
+            summary: String::new(),
+            detail: String::new(),
+        })
+        .collect();
+    if let Ok(mut board) = BOARD.lock() {
+        *board = rows;
+    }
+}
+
+pub fn exercise_begin(module: &str, id: &str) {
+    if !board_on() {
+        return;
+    }
+    if let Ok(mut board) = BOARD.lock() {
+        if let Some(row) = board.iter_mut().find(|r| r.module == module && r.id == id) {
+            row.state = 1;
+        }
+    }
+}
+
+pub fn exercise_scored(module: &str, id: &str, summary: String, detail: String) {
+    if !board_on() {
+        return;
+    }
+    if let Ok(mut board) = BOARD.lock() {
+        if let Some(row) = board.iter_mut().find(|r| r.module == module && r.id == id) {
+            row.state = 2;
+            row.summary = summary;
+            row.detail = detail;
+        }
+    }
 }
 
 pub fn checking_compiler() {
@@ -407,22 +497,30 @@ fn redraw(lang: Lang, mem: &mut Memory) {
         view.leak_flight,
         view.leak_compiled,
     );
+    let frame = FRAMES[mem.frame % FRAMES.len()];
+    let board = if board_lines_ready() {
+        mem.frame = mem.frame.wrapping_add(1);
+        Some(compose_board(lang, frame, body.as_deref()))
+    } else {
+        None
+    };
     let _guard = lock(&WRITE);
     if STOP.load(Ordering::Relaxed) {
         return;
     }
     if prep_note {
-        erase_shown();
+        erase_live_locked();
         emit_line(&prepared_line(lang, view.prep_compiled, false));
         mem.prep_announced = true;
     }
     if leak_note {
-        erase_shown();
+        erase_live_locked();
         emit_line(&prepared_line(lang, view.leak_compiled, true));
         mem.leak_announced = true;
     }
-    if let Some(body) = body {
-        let frame = FRAMES[mem.frame % FRAMES.len()];
+    if let Some(lines) = board {
+        paint_board_locked(&lines);
+    } else if let Some(body) = body {
         mem.frame = mem.frame.wrapping_add(1);
         paint(&frame_line(frame, &body));
     } else {
@@ -433,7 +531,7 @@ fn redraw(lang: Lang, mem: &mut Memory) {
 fn settle(lang: Lang, mem: &mut Memory) {
     if INTERRUPT.load(Ordering::Relaxed) {
         let _guard = lock(&WRITE);
-        erase_shown();
+        erase_live_locked();
         return;
     }
     let view = snapshot();
@@ -457,16 +555,16 @@ fn settle(lang: Lang, mem: &mut Memory) {
     );
     let _guard = lock(&WRITE);
     if prep_note {
-        erase_shown();
+        erase_live_locked();
         emit_line(&prepared_line(lang, view.prep_compiled, false));
         mem.prep_announced = true;
     }
     if leak_note {
-        erase_shown();
+        erase_live_locked();
         emit_line(&prepared_line(lang, view.leak_compiled, true));
         mem.leak_announced = true;
     }
-    erase_shown();
+    erase_live_locked();
 }
 
 fn remember(lang: Lang, body: Option<&str>, mem: &mut Memory) {
@@ -504,6 +602,260 @@ fn erase_shown() {
     raw_write(&buf);
     SHOWN.store(false, Ordering::Relaxed);
     WIDTH.store(0, Ordering::Relaxed);
+}
+
+fn board_lines_ready() -> bool {
+    if !board_on() {
+        return false;
+    }
+    BOARD.lock().map(|b| !b.is_empty()).unwrap_or(false)
+}
+
+fn compose_board(lang: Lang, frame: char, status: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let rows = BOARD.lock().map(|b| b.clone()).unwrap_or_default();
+    let mut main = Vec::new();
+    if let Some(status) = status {
+        main.push(frame_line(frame, status));
+    }
+    let mut module = String::new();
+    let mut details = Vec::new();
+    let mut any_detail = false;
+    for row in &rows {
+        if row.module != module {
+            module.clone_from(&row.module);
+            main.push(format!("\x1b[1mmol {module}\x1b[0m"));
+        }
+        main.push(row_text(row, frame));
+        if row.detail.trim().is_empty() {
+            continue;
+        }
+        if !any_detail {
+            details.push(String::new());
+            details.push(format!("\x1b[1m{}\x1b[0m", tr(lang, "details")));
+            any_detail = true;
+        }
+        for line in row.detail.trim_end_matches('\n').split('\n') {
+            details.push(line.to_string());
+        }
+    }
+    (main, details)
+}
+
+fn row_text(row: &Row, frame: char) -> String {
+    if row.state == 2 && !row.summary.is_empty() {
+        return row.summary.clone();
+    }
+    let name = pad_cols(&row.name, row.name_w);
+    if row.state == 1 {
+        format!("  {frame:<4}  \x1b[2m{}  {name}\x1b[0m", row.id)
+    } else {
+        format!("\x1b[2m  {:<4}  {}  {name}\x1b[0m", "·", row.id)
+    }
+}
+
+fn pad_cols(text: &str, width: usize) -> String {
+    let n = text.chars().count();
+    if n >= width {
+        text.to_string()
+    } else {
+        format!("{text}{}", " ".repeat(width - n))
+    }
+}
+
+fn arrange(main: &[String], details: &[String], cols: usize, rows: usize) -> Vec<String> {
+    let cols = cols.max(8);
+    let budget = rows.saturating_sub(1).max(1);
+    let main_budget = budget.min(main.len().max(1));
+    let mut out = window(main, cols, main_budget);
+    let rest = budget.saturating_sub(out.len());
+    if rest == 0 || details.is_empty() {
+        return out;
+    }
+    let clipped: Vec<String> = details.iter().map(|l| clip_visible(l, cols)).collect();
+    if clipped.len() <= rest {
+        out.extend(clipped);
+    } else if rest == 1 {
+        out.push(clip_visible("  …", cols));
+    } else {
+        out.extend(clipped.into_iter().take(rest - 1));
+        out.push(clip_visible("  …", cols));
+    }
+    out
+}
+
+fn window(lines: &[String], cols: usize, budget: usize) -> Vec<String> {
+    if lines.is_empty() || budget == 0 {
+        return Vec::new();
+    }
+    let clipped: Vec<String> = lines.iter().map(|l| clip_visible(l, cols)).collect();
+    if clipped.len() <= budget {
+        return clipped;
+    }
+    let pin = usize::from(clipped[0].contains("..."));
+    let body_budget = budget.saturating_sub(pin);
+    if body_budget == 0 {
+        return clipped.into_iter().take(budget).collect();
+    }
+    let body = &clipped[pin..];
+    let focus = body
+        .iter()
+        .position(|l| FRAMES.iter().any(|frame| l.contains(*frame)))
+        .or_else(|| body.iter().position(|l| l.contains('·')))
+        .unwrap_or(0);
+    let mut start = focus.saturating_sub(body_budget / 2);
+    if start + body_budget > body.len() {
+        start = body.len().saturating_sub(body_budget);
+    }
+    let mut end = (start + body_budget).min(body.len());
+    if start > 0 {
+        end = end.saturating_sub(1);
+    }
+    if end < body.len() && end > start {
+        end -= 1;
+    }
+    if end <= start {
+        end = (start + 1).min(body.len());
+    }
+    let mut out = Vec::new();
+    if pin == 1 {
+        out.push(clipped[0].clone());
+    }
+    if start > 0 {
+        out.push(format!("  … {start} more"));
+    }
+    out.extend(body[start..end].iter().cloned());
+    if end < body.len() {
+        out.push(format!("  … {} more", body.len() - end));
+    }
+    out.truncate(budget.max(1));
+    out
+}
+
+fn clip_visible(text: &str, cols: usize) -> String {
+    let limit = cols.saturating_sub(1).max(1);
+    let mut out = String::new();
+    let mut vis = 0usize;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            out.push(c);
+            for d in chars.by_ref() {
+                out.push(d);
+                if ('@'..='~').contains(&d) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if vis >= limit {
+            out.push('…');
+            out.push_str("\x1b[0m");
+            break;
+        }
+        out.push(c);
+        vis += 1;
+    }
+    out
+}
+
+fn paint_board_locked(parts: &(Vec<String>, Vec<String>)) {
+    let (cols, rows) = term_cells();
+    let lines = arrange(&parts.0, &parts.1, cols, rows);
+    if lines.is_empty() {
+        erase_live_locked();
+        return;
+    }
+    let prev = LIVE.load(Ordering::Relaxed);
+    let mut buf = Vec::new();
+    if prev == 0 {
+        buf.extend_from_slice(b"\x1b[?25l");
+    } else {
+        move_to_first(&mut buf, prev);
+    }
+    for (i, line) in lines.iter().enumerate() {
+        buf.push(b'\r');
+        buf.extend_from_slice(b"\x1b[2K");
+        buf.extend(line.as_bytes());
+        if i + 1 != lines.len() {
+            buf.push(b'\n');
+        }
+    }
+    if prev > lines.len() {
+        let extra = prev - lines.len();
+        for _ in 0..extra {
+            buf.push(b'\n');
+            buf.push(b'\r');
+            buf.extend_from_slice(b"\x1b[2K");
+        }
+        buf.extend(format!("\x1b[{extra}A").as_bytes());
+    }
+    raw_write(&buf);
+    LIVE.store(lines.len(), Ordering::Relaxed);
+    SHOWN.store(false, Ordering::Relaxed);
+    WIDTH.store(0, Ordering::Relaxed);
+}
+
+fn erase_live_locked() {
+    let n = LIVE.load(Ordering::Relaxed);
+    if n == 0 {
+        erase_shown();
+        return;
+    }
+    let mut buf = Vec::new();
+    move_to_first(&mut buf, n);
+    for i in 0..n {
+        buf.push(b'\r');
+        buf.extend_from_slice(b"\x1b[2K");
+        if i + 1 != n {
+            buf.push(b'\n');
+        }
+    }
+    if n > 1 {
+        buf.extend(format!("\x1b[{}A", n - 1).as_bytes());
+    }
+    buf.push(b'\r');
+    buf.extend_from_slice(b"\x1b[?25h");
+    raw_write(&buf);
+    LIVE.store(0, Ordering::Relaxed);
+}
+
+fn move_to_first(buf: &mut Vec<u8>, n: usize) {
+    if n > 1 {
+        buf.extend(format!("\x1b[{}A", n - 1).as_bytes());
+    }
+    buf.push(b'\r');
+}
+
+#[cfg(target_os = "linux")]
+const TIOCGWINSZ: u64 = 0x5413;
+#[cfg(target_os = "macos")]
+const TIOCGWINSZ: u64 = 0x40087468;
+
+#[repr(C)]
+struct Winsize {
+    ws_row: u16,
+    ws_col: u16,
+    ws_xpixel: u16,
+    ws_ypixel: u16,
+}
+
+unsafe extern "C" {
+    fn ioctl(fd: i32, req: u64, arg: *mut Winsize) -> i32;
+}
+
+fn term_cells() -> (usize, usize) {
+    let mut ws = Winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let rc = unsafe { ioctl(2, TIOCGWINSZ, &mut ws) };
+    if rc == 0 && ws.ws_col >= 20 && ws.ws_row >= 4 {
+        (ws.ws_col as usize, ws.ws_row as usize)
+    } else {
+        (80, 24)
+    }
 }
 
 fn erase_bytes(plain: bool, width: usize) -> Vec<u8> {
@@ -557,8 +909,13 @@ fn reset_state() {
     LEAK_TOOL.store(0, Ordering::Relaxed);
     SHOWN.store(false, Ordering::Relaxed);
     WIDTH.store(0, Ordering::Relaxed);
+    LIVE.store(0, Ordering::Relaxed);
+    STREAMED.store(false, Ordering::Relaxed);
     if let Ok(mut slot) = MODULE.lock() {
         slot.clear();
+    }
+    if let Ok(mut board) = BOARD.lock() {
+        board.clear();
     }
 }
 
@@ -690,5 +1047,30 @@ mod tests {
         let session = Session::begin(Lang::En);
         assert!(!session.active);
         assert!(!enabled());
+    }
+
+    #[test]
+    fn a_short_terminal_keeps_the_running_exercise() {
+        let mut lines = vec!["⠋ Preparing tests (1/40)...".to_string()];
+        for i in 0..30 {
+            let mark = if i == 20 { '⠋' } else { '·' };
+            lines.push(format!("  {mark}  ex{i:02}  name"));
+        }
+        let shown = window(&lines, 80, 8);
+        assert!(shown.len() <= 8, "{shown:?}");
+        assert!(shown[0].contains("Preparing tests"), "{shown:?}");
+        assert!(
+            shown.iter().any(|l| l.contains('⠋') && l.contains("ex20")),
+            "{shown:?}"
+        );
+        assert!(shown.iter().any(|l| l.contains("more")), "{shown:?}");
+    }
+
+    #[test]
+    fn clip_keeps_short_lines_and_marks_long_ones() {
+        assert_eq!(clip_visible("abcd", 20), "abcd");
+        let long = clip_visible(&"x".repeat(40), 10);
+        assert!(long.contains('…'), "{long}");
+        assert!(long.len() < 40, "{long}");
     }
 }

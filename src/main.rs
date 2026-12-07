@@ -105,9 +105,11 @@ fn main() -> ExitCode {
                     if exec::interrupted() {
                         exec::park_until_exit();
                     }
-                    let text = render::render_with(lang, &reports, render::Theme::detect());
-                    let mut stdout = io::stdout().lock();
-                    let _ = stdout.write_all(text.as_bytes());
+                    if !mol::progress::streamed() {
+                        let text = render::render_with(lang, &reports, render::Theme::detect());
+                        let mut stdout = io::stdout().lock();
+                        let _ = stdout.write_all(text.as_bytes());
+                    }
                     if reports
                         .iter()
                         .all(|r| (r.percent() - 100.0).abs() < 0.05 && !r.stopped_early)

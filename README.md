@@ -34,7 +34,7 @@ mol update
 
 `--path` defaults to `.`. `--strict` stops at the first failing exercise. `--lang` is `en`, `fr`, or `es` for that run. Otherwise mol uses `MOL_LANG`, then `~/.mol/config`, then `LANG`.
 
-A run prints one line per exercise (pass or fail, plus a short reason), then a details section for anything that failed or warned, then a totals line with the pass count, fail count, score, and time. On a terminal the pass is green, a failure is red, a warning is yellow, and exercise names and headings are bold. `NO_COLOR` or a pipe turns the color off. Norm warnings (an unused `#include`, an extra file in the turn-in) do not change the score. A forbidden function, a crash, a timeout, or an AddressSanitizer error does. On macOS, leak checks use `leaks`.
+A run prints one line per exercise (pass or fail, plus a short reason), then a details section for anything that failed or warned, then a totals line with the pass count, fail count, score, and time. On a terminal the exercises are listed immediately: a spinner sits beside the one being tested, queued rows stay dim, and a finished row turns into a pass or fail in place. A pass is green, a failure is red, a warning is yellow, and exercise names and headings are bold. `NO_COLOR` or a pipe turns the color off. Norm warnings (an unused `#include`, an extra file in the turn-in) do not change the score. A forbidden function, a crash, a timeout, or an AddressSanitizer error does. On macOS, leak checks use `leaks`.
 
 ```
 mol C00

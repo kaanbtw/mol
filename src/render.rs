@@ -36,17 +36,35 @@ pub fn render(lang: Lang, reports: &[ModuleReport]) -> String {
     render_with(lang, reports, Theme::plain())
 }
 
-pub fn render_with(lang: Lang, reports: &[ModuleReport], theme: Theme) -> String {
+pub(crate) fn exercise_summary(lang: Lang, theme: Theme, ex: &ExReport, name_w: usize) -> String {
+    summary_line(lang, theme, ex, name_w)
+}
+
+/// Detail blocks for one exercise, without the "details" heading.
+/// Empty when the exercise has nothing to expand.
+pub(crate) fn exercise_detail(lang: Lang, theme: Theme, ex: &ExReport) -> String {
     let mut out = String::new();
-    for (i, report) in reports.iter().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        push_module(&mut out, lang, report, theme);
-    }
-    if reports.len() > 1 {
+    for block in blocks_for(ex) {
         out.push('\n');
-        out.push_str(&totals_line(
+        push_block(&mut out, lang, theme, &block);
+    }
+    out
+}
+
+/// The details section and the totals line. The summary lines are not included.
+pub(crate) fn after_summaries(lang: Lang, theme: Theme, report: &ModuleReport) -> String {
+    let mut out = String::new();
+    push_rest(&mut out, lang, theme, report);
+    out
+}
+
+pub(crate) fn grand_suffix(lang: Lang, theme: Theme, reports: &[ModuleReport]) -> String {
+    if reports.len() < 2 {
+        return String::new();
+    }
+    format!(
+        "\n{}\n",
+        totals_line(
             lang,
             theme,
             "grand",
@@ -57,9 +75,19 @@ pub fn render_with(lang: Lang, reports: &[ModuleReport], theme: Theme) -> String
             },
             &fmt_percent(grand_percent(reports)),
             &fmt_time(reports.iter().map(|r| r.elapsed_ms).sum()),
-        ));
-        out.push('\n');
+        )
+    )
+}
+
+pub fn render_with(lang: Lang, reports: &[ModuleReport], theme: Theme) -> String {
+    let mut out = String::new();
+    for (i, report) in reports.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        push_module(&mut out, lang, report, theme);
     }
+    out.push_str(&grand_suffix(lang, theme, reports));
     out
 }
 
@@ -81,6 +109,10 @@ fn push_module(out: &mut String, lang: Lang, report: &ModuleReport, theme: Theme
     for ex in &report.exercises {
         line(out, &summary_line(lang, theme, ex, name_w));
     }
+    push_rest(out, lang, theme, report);
+}
+
+fn push_rest(out: &mut String, lang: Lang, theme: Theme, report: &ModuleReport) {
     let blocks: Vec<Block> = report.exercises.iter().flat_map(blocks_for).collect();
     if !blocks.is_empty() {
         out.push('\n');

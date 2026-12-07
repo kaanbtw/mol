@@ -2,6 +2,7 @@
 //! and every compiler output goes there, so the turn-in tree is only read.
 
 use std::fs;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,6 +16,7 @@ use crate::exec::{self, ExitKind, Output, RunSpec, Scratch};
 use crate::model::*;
 use crate::norm::{self, calls_fn, defines_fn};
 use crate::progress;
+use crate::render::{self, Theme};
 use crate::support::{BTREE_CREATE, CREATE_ELEM, STOCK_HEADER};
 use crate::util::{self, truncate_bytes};
 
@@ -67,11 +69,21 @@ pub fn grade(opts: &GradeOpts) -> Result<Vec<ModuleReport>, String> {
         modules.retain(|module| only.iter().any(|id| module_has(module, id)));
     }
     let _ui = progress::Session::begin(opts.lang);
+    let roster: Vec<(&str, &str, &str)> = modules
+        .iter()
+        .flat_map(|module| {
+            selected(module, &only)
+                .into_iter()
+                .map(move |ex| (module.as_str(), ex.id, ex.name))
+        })
+        .collect();
+    progress::arm_roster(&roster);
     progress::checking_compiler();
     let cc = Cc::detect()?;
     progress::compiler_ready();
     let cache = Cache::new(&opts.data_dir);
     let scratch = Scratch::new().map_err(|e| format!("scratch: {e}"))?;
+    let mut pipe = Pipe::new(!io::stderr().is_terminal());
     let prepare_total = modules
         .iter()
         .map(|module| {
@@ -93,7 +105,14 @@ pub fn grade(opts: &GradeOpts) -> Result<Vec<ModuleReport>, String> {
             &module,
             &only,
             opts,
+            &mut pipe,
         ));
+    }
+    if pipe.on {
+        let tail = render::grand_suffix(opts.lang, Theme::plain(), &reports);
+        if !tail.is_empty() {
+            emit_stdout_raw(&tail);
+        }
     }
     Ok(reports)
 }
@@ -142,18 +161,27 @@ fn grade_module(
     module: &str,
     only: &[String],
     opts: &GradeOpts,
+    pipe: &mut Pipe,
 ) -> ModuleReport {
     let started = Instant::now();
     let exercises = selected(module, only);
+    let name_w = exercises
+        .iter()
+        .map(|ex| ex.name.chars().count())
+        .max()
+        .unwrap_or(0);
     progress::begin_module(module, exercises.len());
+    pipe.begin(module, exercises.len());
+    let watch = progress::board_on();
     let mut out = Vec::with_capacity(exercises.len());
     let mut stopped = false;
     if opts.strict || opts.jobs <= 1 {
-        for ex in exercises {
+        for (i, ex) in exercises.iter().enumerate() {
+            progress::exercise_begin(module, ex.id);
             let rep = grade_exercise(cc, cache, scratch, dir, ex);
             let pass = rep.full_pass();
+            note_exercise(opts.lang, module, name_w, i, &rep, watch, pipe);
             out.push(rep);
-            progress::exercise_done();
             if opts.strict && !pass {
                 stopped = true;
                 break;
@@ -174,6 +202,7 @@ fn grade_module(
                     if i >= n {
                         break;
                     }
+                    progress::exercise_begin(module, exercises[i].id);
                     let rep = grade_exercise(cc, cache, scratch, dir, exercises[i]);
                     let _ = tx.send((i, rep));
                 });
@@ -182,19 +211,114 @@ fn grade_module(
         drop(tx);
         let mut slots: Vec<Option<ExReport>> = (0..n).map(|_| None).collect();
         while let Ok((i, rep)) = rx.recv() {
+            note_exercise(opts.lang, module, name_w, i, &rep, watch, pipe);
             slots[i] = Some(rep);
-            progress::exercise_done();
         }
         for r in slots.into_iter().flatten() {
             out.push(r);
         }
     }
-    ModuleReport {
+    let report = ModuleReport {
         module: module.to_string(),
         exercises: out,
         elapsed_ms: started.elapsed().as_millis(),
         stopped_early: stopped,
+    };
+    pipe.end(opts.lang, &report);
+    report
+}
+
+fn note_exercise(
+    lang: crate::lang::Lang,
+    module: &str,
+    name_w: usize,
+    index: usize,
+    rep: &ExReport,
+    watch: bool,
+    pipe: &mut Pipe,
+) {
+    progress::exercise_done();
+    if watch {
+        let summary = render::exercise_summary(lang, Theme::color(), rep, name_w);
+        let detail = render::exercise_detail(lang, Theme::color(), rep);
+        progress::exercise_scored(module, &rep.id, summary, detail);
     }
+    if pipe.on {
+        let line = render::exercise_summary(lang, Theme::plain(), rep, name_w);
+        pipe.push(index, line);
+    }
+}
+
+struct Pipe {
+    on: bool,
+    started: bool,
+    slots: Vec<Option<String>>,
+    next: usize,
+}
+
+impl Pipe {
+    fn new(on: bool) -> Self {
+        if on {
+            progress::mark_streamed();
+        }
+        Self {
+            on,
+            started: false,
+            slots: Vec::new(),
+            next: 0,
+        }
+    }
+
+    fn begin(&mut self, module: &str, n: usize) {
+        if !self.on {
+            return;
+        }
+        if self.started {
+            emit_stdout("");
+        }
+        emit_stdout(&format!("mol {module}"));
+        emit_stdout("");
+        self.slots = vec![None; n];
+        self.next = 0;
+        self.started = true;
+    }
+
+    fn push(&mut self, index: usize, line: String) {
+        if !self.on || index >= self.slots.len() {
+            return;
+        }
+        self.slots[index] = Some(line);
+        while self.next < self.slots.len() {
+            let cursor = self.next;
+            let Some(line) = self.slots[cursor].take() else {
+                break;
+            };
+            self.next = cursor + 1;
+            emit_stdout(&line);
+        }
+    }
+
+    fn end(&mut self, lang: crate::lang::Lang, report: &ModuleReport) {
+        if !self.on {
+            return;
+        }
+        if report.stopped_early {
+            emit_stdout(&format!("  {}", crate::lang::tr(lang, "stopped")));
+        }
+        emit_stdout_raw(&render::after_summaries(lang, Theme::plain(), report));
+    }
+}
+
+fn emit_stdout(line: &str) {
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+fn emit_stdout_raw(text: &str) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
 }
 
 fn grade_exercise(
