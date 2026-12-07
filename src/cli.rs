@@ -149,6 +149,7 @@ usage:
   mol lang <en|fr|es>
   mol update
   mol uninstall
+  mol --version
   mol version
   mol cache clear
 
@@ -237,5 +238,14 @@ mod tests {
         let text = help(Lang::En);
         assert!(text.contains("mol ex00 [ex03 ...]"));
         assert!(text.contains("grades only those exercises"));
+        assert!(text.contains("mol --version"));
+    }
+
+    #[test]
+    fn version_and_update_commands() {
+        assert!(matches!(parse_args(&["--version"]).unwrap(), Cmd::Version));
+        assert!(matches!(parse_args(&["-V"]).unwrap(), Cmd::Version));
+        assert!(matches!(parse_args(&["version"]).unwrap(), Cmd::Version));
+        assert!(matches!(parse_args(&["update"]).unwrap(), Cmd::Update));
     }
 }

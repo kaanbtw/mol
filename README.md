@@ -8,13 +8,16 @@
 curl -fsSL https://raw.githubusercontent.com/kaanbtw/mol/main/install.sh | sh
 ```
 
-That downloads the latest release for this machine (macOS Intel or Apple Silicon, Linux x86_64 or arm64), installs `mol` to `~/.local/bin`, and puts the test data in `~/.mol`. If `~/.local/bin` is not already on `PATH`, the script adds it to `~/.bashrc` and `~/.zshrc`. If no release binary matches this platform, it builds from source with cargo.
-
-From a clone of this repo:
+The installer prints each step (platform, binary, test data, install, `PATH`), then the version it installed. It puts `mol` in `~/.local/bin` and the test data in `~/.mol`. If `~/.local/bin` is not on `PATH`, it adds it to `~/.bashrc` and `~/.zshrc` and prints the line to run for bash or zsh. Running it again prints `Updated mol 1.0.x -> 1.0.y`, or `Already up to date` when that release is already installed.
 
 ```sh
-./install.sh
+mol update
+mol --version
 ```
+
+`mol update` checks the latest release and, when one is newer, replaces the binary and the test data with the same steps. Replacing the binary is safe while `mol` is still running.
+
+From a clone of this repo, `./install.sh` builds with cargo instead of downloading a release.
 
 Remove it with `./uninstall.sh` or `mol uninstall`.
 
@@ -28,6 +31,7 @@ mol run C07 --path projects/c07 --strict
 mol --lang fr
 mol lang es          # remember the language
 mol cache clear
+mol --version
 mol version
 mol update
 ```
@@ -53,7 +57,7 @@ ex01 · Wrong output
 totals  1 passed · 1 failed · 50/100 · 0.40s · warnings: none
 ```
 
-`mol update` looks for a release of `kaanbtw/mol`. If the release list cannot be reached, it tells you to rebuild from this clone.
+`mol update` checks GitHub for a newer release. If the download fails, it prints the error and leaves the installed binary in place.
 
 ## Examples
 

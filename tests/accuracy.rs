@@ -417,6 +417,11 @@ fn cli_version_lang_cache_and_detect() {
     assert!(version.status.success());
     let text = String::from_utf8_lossy(&version.stdout);
     assert!(text.contains("mol 1.0.3"), "{text}");
+    for flag in ["--version", "-V"] {
+        let out = Command::new(bin).arg(flag).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, version.stdout);
+    }
 
     let lang = Command::new(bin)
         .args(["lang", "fr"])

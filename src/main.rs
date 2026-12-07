@@ -60,13 +60,10 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Cmd::Update => match update::update() {
-            Ok(msg) => {
-                println!("{msg}");
-                ExitCode::SUCCESS
-            }
+            Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("mol: {e}");
-                ExitCode::SUCCESS
+                ExitCode::from(1)
             }
         },
         Cmd::Uninstall => match update::uninstall() {
