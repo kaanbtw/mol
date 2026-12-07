@@ -1,0 +1,81 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+      - name: arm64 linker
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: build
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --target x86_64-unknown-linux-gnu
+          cargo build --release --target aarch64-unknown-linux-gnu
+          cp target/x86_64-unknown-linux-gnu/release/mol mol-linux-x86_64
+          cp target/aarch64-unknown-linux-gnu/release/mol mol-linux-aarch64
+          chmod +x mol-linux-x86_64 mol-linux-aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-bins
+          path: |
+            mol-linux-x86_64
+            mol-linux-aarch64
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: build
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          cp target/aarch64-apple-darwin/release/mol mol-macos-aarch64
+          cp target/x86_64-apple-darwin/release/mol mol-macos-x86_64
+          chmod +x mol-macos-aarch64 mol-macos-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-bins
+          path: |
+            mol-macos-aarch64
+            mol-macos-x86_64
+
+  publish:
+    needs: [linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: pack test data
+        run: tar -czf dist/mol-data.tar.gz suite/mains suite/expected suite/blobs
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" --notes "Prebuilt mol binaries and test data."
+          gh release upload "$tag" \
+            dist/mol-linux-x86_64 \
+            dist/mol-linux-aarch64 \
+            dist/mol-macos-x86_64 \
+            dist/mol-macos-aarch64 \
+            dist/mol-data.tar.gz \
+            --clobber

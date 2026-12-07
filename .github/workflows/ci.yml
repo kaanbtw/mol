@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: compiler and sanitizers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 bsdextrautils
+          if ! echo 'int main(void){return 0;}' | cc -fsanitize=address -x c -o /tmp/mol-asan-probe -; then
+            sudo apt-get install -y libasan8 || sudo apt-get install -y libasan6 || sudo apt-get install -y libclang-rt-dev
+          fi
+          rm -f /tmp/mol-asan-probe
+      - name: suite matches the generator
+        run: |
+          python3 tools/build_suite.py
+          git diff --exit-code
+      - name: tests
+        run: cargo test --offline -- --test-threads=1
