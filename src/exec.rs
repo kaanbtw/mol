@@ -3,6 +3,7 @@
 //! SIGINT/SIGTERM handler that SIGTERMs those groups, then SIGKILLs them, then
 //! exits 130.
 
+use std::ffi::c_void;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,11 +15,17 @@ use std::time::{Duration, Instant};
 
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 
-extern "C" {
+/// `signal`'s handler argument. A real function, never an integer cast.
+type SigHandler = extern "C" fn(i32);
+
+// Signatures match the libc prototypes the standard library uses for these
+// symbols (`*const c_void` / `*mut c_void`). A mismatched `write` or `read`
+// declaration is a suspicious runtime-symbol definition.
+unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
-    fn signal(sig: i32, handler: usize) -> usize;
-    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
-    fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
+    fn signal(sig: i32, handler: SigHandler) -> SigHandler;
+    fn write(fd: i32, buf: *const c_void, n: usize) -> isize;
+    fn read(fd: i32, buf: *mut c_void, n: usize) -> isize;
     fn pipe(fds: *mut i32) -> i32;
     fn _exit(code: i32) -> !;
     fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
@@ -44,10 +51,12 @@ extern "C" fn on_signal(_: i32) {
     if fd >= 0 {
         let b = [1u8];
         unsafe {
-            write(fd, b.as_ptr(), 1);
+            write(fd, b.as_ptr().cast(), 1);
         }
     }
 }
+
+extern "C" fn ignore_signal(_: i32) {}
 
 pub fn install_signal_handler() {
     INSTALLED.call_once(|| {
@@ -64,7 +73,7 @@ pub fn install_signal_handler() {
         thread::spawn(move || {
             let mut buf = [0u8; 8];
             unsafe {
-                read(read_fd, buf.as_mut_ptr(), buf.len());
+                read(read_fd, buf.as_mut_ptr().cast(), buf.len());
             }
             STOPPED.store(true, Ordering::Relaxed);
             let pids = PIDS.lock().ok().map(|g| g.clone()).unwrap_or_default();
@@ -83,10 +92,10 @@ pub fn install_signal_handler() {
             unsafe { _exit(130) };
         });
         unsafe {
-            signal(SIGINT, on_signal as usize);
-            signal(SIGTERM, on_signal as usize);
-            signal(SIGHUP, on_signal as usize);
-            signal(SIGPIPE, 1);
+            signal(SIGINT, on_signal);
+            signal(SIGTERM, on_signal);
+            signal(SIGHUP, on_signal);
+            signal(SIGPIPE, ignore_signal);
         }
     });
 }

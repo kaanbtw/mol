@@ -65,11 +65,20 @@ is_exec() {
 }
 
 asset_url() {
+    # The release JSON is often one line, and the data archive is listed before
+    # the binaries. Keep scanning every download URL, not just the first.
     printf '%s\n' "$1" | awk -v name="$2" '
-        match($0, /https:\/\/github.com\/kaanbtw\/mol\/releases\/download\/[^"]+/) {
-            url = substr($0, RSTART, RLENGTH)
-            n = split(url, p, "/")
-            if (p[n] == name) { print url; exit }
+        {
+            rest = $0
+            while (match(rest, /https:\/\/github.com\/kaanbtw\/mol\/releases\/download\/[^"]+/)) {
+                url = substr(rest, RSTART, RLENGTH)
+                n = split(url, p, "/")
+                if (p[n] == name) {
+                    print url
+                    exit
+                }
+                rest = substr(rest, RSTART + RLENGTH)
+            }
         }
     '
 }
