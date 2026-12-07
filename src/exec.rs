@@ -181,7 +181,9 @@ pub fn tracked_output(cmd: &mut Command) -> std::io::Result<std::process::Output
         drop(pids);
         park_until_exit();
     }
-    cmd.process_group(0);
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
     let child = cmd.spawn()?;
     let pid = child.id() as i32;
     pids.push(pid);

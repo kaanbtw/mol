@@ -104,7 +104,7 @@ fn main() -> ExitCode {
                     if exec::interrupted() {
                         exec::park_until_exit();
                     }
-                    let text = render::render(lang, &reports);
+                    let text = render::render_with(lang, &reports, render::Theme::detect());
                     let mut stdout = io::stdout().lock();
                     let _ = stdout.write_all(text.as_bytes());
                     if reports
