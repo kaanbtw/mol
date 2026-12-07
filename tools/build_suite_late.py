@@ -205,7 +205,7 @@ char *ft_strdup(char *src)
         lambda d: _sub(
             d / "ft_strdup.c",
             "    n = 0;\n",
-            "    malloc(16);\n    n = 0;\n",
+            "    char *leak = malloc(16);\n    if (leak)\n        leak[0] = 0;\n    n = 0;\n",
         ),
     )
     case(

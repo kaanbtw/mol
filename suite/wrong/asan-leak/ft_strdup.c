@@ -4,7 +4,9 @@ char *ft_strdup(char *src)
     int n;
     int i;
     char *d;
-    malloc(16);
+    char *leak = malloc(16);
+    if (leak)
+        leak[0] = 0;
     n = 0;
     while (src[n])
         n++;
