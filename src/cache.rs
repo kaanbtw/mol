@@ -67,6 +67,7 @@ impl Cache {
         let lock_path = self.dir.join(format!("{key}.lock"));
         let lock = OpenOptions::new()
             .create(true)
+            .truncate(true)
             .read(true)
             .write(true)
             .open(&lock_path)?;

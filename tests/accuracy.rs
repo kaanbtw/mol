@@ -274,7 +274,10 @@ fn ctrl_c_exits_130_and_leaves_the_turn_in_clean() {
         .flatten()
         .map(|ent| ent.file_name().to_string_lossy().into_owned())
         .collect();
-    assert!(leftover.is_empty(), "scratch files left in TMPDIR: {leftover:?}");
+    assert!(
+        leftover.is_empty(),
+        "scratch files left in TMPDIR: {leftover:?}"
+    );
     let _ = fs::remove_dir_all(&base);
     let _ = fs::remove_dir_all(&data);
     let _ = fs::remove_dir_all(&tmp);
@@ -332,6 +335,11 @@ fn cli_version_lang_cache_and_detect() {
     let out = String::from_utf8_lossy(&graded.stdout);
     assert!(out.contains("100"), "{out}");
     assert!(out.contains("warnings"), "{out}");
+    assert!(
+        graded.stderr.is_empty(),
+        "non-tty stderr {}",
+        String::from_utf8_lossy(&graded.stderr)
+    );
 
     let cleared = Command::new(bin)
         .args(["cache", "clear"])
@@ -345,6 +353,284 @@ fn cli_version_lang_cache_and_detect() {
 
     let _ = fs::remove_dir_all(&home);
     let _ = fs::remove_dir_all(&base);
+}
+
+/// Replay carriage returns, newlines, and erase-line the way a terminal does.
+/// A pty turns each `\n` into `\r\n`, so carriage return only moves the cursor.
+fn terminal_text(bytes: &[u8]) -> String {
+    let mut lines: Vec<Vec<char>> = vec![Vec::new()];
+    let mut col = 0usize;
+    let text = String::from_utf8_lossy(bytes);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                let mut end = ' ';
+                for d in chars.by_ref() {
+                    if ('@'..='~').contains(&d) {
+                        end = d;
+                        break;
+                    }
+                }
+                if end == 'K' {
+                    if let Some(line) = lines.last_mut() {
+                        line.clear();
+                    }
+                    col = 0;
+                }
+            }
+            continue;
+        }
+        match c {
+            '\r' => col = 0,
+            '\n' => {
+                lines.push(Vec::new());
+                col = 0;
+            }
+            _ => {
+                let line = lines.last_mut().unwrap();
+                if col < line.len() {
+                    line[col] = c;
+                } else {
+                    line.resize(col, ' ');
+                    line.push(c);
+                }
+                col += 1;
+            }
+        }
+    }
+    lines
+        .into_iter()
+        .map(|line| line.into_iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn has_spinner(text: &str) -> bool {
+    text.chars().any(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(c))
+}
+
+fn open_pty() -> (fs::File, fs::File) {
+    extern "C" {
+        fn openpty(
+            amaster: *mut i32,
+            aslave: *mut i32,
+            name: *mut i8,
+            termp: *mut u8,
+            winp: *mut u8,
+        ) -> i32;
+    }
+    let mut master = 0;
+    let mut slave = 0;
+    let rc = unsafe {
+        openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, 0, "openpty");
+    unsafe {
+        use std::os::unix::io::FromRawFd;
+        (fs::File::from_raw_fd(master), fs::File::from_raw_fd(slave))
+    }
+}
+
+struct PtyCapture {
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PtyCapture {
+    fn start(master: fs::File) -> Self {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let buf_bg = buf.clone();
+        let stop_bg = stop.clone();
+        let handle = std::thread::spawn(move || read_pty(master, buf_bg, stop_bg));
+        Self {
+            buf,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.buf.lock().unwrap()).into_owned()
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.buf.lock().unwrap().clone()
+    }
+}
+
+fn read_pty(
+    mut master: fs::File,
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::io::Read;
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+    }
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    #[cfg(target_os = "linux")]
+    const O_NONBLOCK: i32 = 0o4000;
+    #[cfg(target_os = "macos")]
+    const O_NONBLOCK: i32 = 0x4;
+    unsafe {
+        let flags = fcntl(master.as_raw_fd(), F_GETFL, 0);
+        let _ = fcntl(master.as_raw_fd(), F_SETFL, flags | O_NONBLOCK);
+    }
+    let mut tmp = [0u8; 1024];
+    loop {
+        match master.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => buf.lock().unwrap().extend_from_slice(&tmp[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+#[test]
+fn terminal_shows_progress_without_changing_the_report() {
+    let base = temp_dir("pty");
+    copy_dir(&root().join("suite/reference/C12"), &base.join("C12"));
+    let data = temp_dir("pty-data");
+    let (master, slave) = open_pty();
+    let slave_err = slave.try_clone().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mol"))
+        .args(["C12", "--path"])
+        .arg(base.join("C12"))
+        .env("MOL_HOME", &data)
+        .env("MOL_LANG", "en")
+        .env_remove("NO_COLOR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(slave))
+        .stderr(Stdio::from(slave_err))
+        .spawn()
+        .unwrap();
+    let capture = PtyCapture::start(master);
+    let status = child.wait().unwrap();
+    let raw = capture.finish();
+    assert!(status.success(), "status {status:?}");
+    let raw_text = String::from_utf8_lossy(&raw);
+    assert!(
+        raw_text.contains("Preparing tests")
+            || raw_text.contains("Grading")
+            || raw_text.contains("Checking compiler"),
+        "expected a progress line in {raw_text:?}"
+    );
+    let vis = terminal_text(&raw);
+    assert!(vis.contains("mol C12"), "{vis}");
+    assert!(vis.contains("100"), "{vis}");
+    assert!(!has_spinner(&vis), "spinner left on screen:\n{vis}");
+    let plain = temp_dir("pty-plain");
+    copy_dir(&root().join("suite/reference/C12"), &plain.join("C12"));
+    let plain_data = temp_dir("pty-plain-data");
+    let (master, slave) = open_pty();
+    let slave_err = slave.try_clone().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mol"))
+        .args(["C12", "--path"])
+        .arg(plain.join("C12"))
+        .env("MOL_HOME", &plain_data)
+        .env("MOL_LANG", "en")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(slave))
+        .stderr(Stdio::from(slave_err))
+        .spawn()
+        .unwrap();
+    let capture = PtyCapture::start(master);
+    let status = child.wait().unwrap();
+    let raw = capture.finish();
+    assert!(status.success(), "status {status:?}");
+    assert!(
+        !raw.contains(&0x1b),
+        "NO_COLOR output used ANSI {:?}",
+        String::from_utf8_lossy(&raw)
+    );
+    let vis = terminal_text(&raw);
+    assert!(vis.contains("mol C12") && vis.contains("100"), "{vis}");
+    assert!(!has_spinner(&vis), "spinner left on screen:\n{vis}");
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&data);
+    let _ = fs::remove_dir_all(&plain);
+    let _ = fs::remove_dir_all(&plain_data);
+}
+
+#[test]
+fn ctrl_c_clears_the_progress_line() {
+    let base = temp_dir("pty-sig");
+    copy_dir(&root().join("suite/reference/C00"), &base.join("C00"));
+    let dest = base.join("C00/ex00");
+    let _ = fs::remove_dir_all(&dest);
+    copy_dir(&root().join("suite/wrong/timeout-loop"), &dest);
+    let data = temp_dir("pty-sig-data");
+    let (master, slave) = open_pty();
+    let slave_err = slave.try_clone().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mol"))
+        .args(["C00", "--path"])
+        .arg(base.join("C00"))
+        .env("MOL_HOME", &data)
+        .env("MOL_LANG", "en")
+        .env_remove("NO_COLOR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(slave))
+        .stderr(Stdio::from(slave_err))
+        .spawn()
+        .unwrap();
+    let capture = PtyCapture::start(master);
+    let start = Instant::now();
+    loop {
+        let raw = capture.text();
+        if raw.contains("Grading")
+            || raw.contains("Preparing tests")
+            || raw.contains("Checking compiler")
+        {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(3) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let seen = {
+        let raw = capture.text();
+        raw.contains("Grading")
+            || raw.contains("Preparing tests")
+            || raw.contains("Checking compiler")
+    };
+    assert!(seen, "no progress before interrupt");
+    std::thread::sleep(Duration::from_millis(300));
+    libc_kill(child.id() as i32, 2);
+    let status = child.wait().unwrap();
+    let raw = capture.finish();
+    assert_eq!(status.code(), Some(130), "status {status:?}");
+    let vis = terminal_text(&raw);
+    assert!(
+        !has_spinner(&vis),
+        "spinner left after Ctrl-C:\n{vis}\nraw {}",
+        String::from_utf8_lossy(&raw)
+    );
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&data);
 }
 
 mod serde_lite {

@@ -11,6 +11,7 @@ pub mod lang;
 pub mod leaks;
 pub mod model;
 pub mod norm;
+pub mod progress;
 pub mod render;
 pub mod support;
 pub mod update;

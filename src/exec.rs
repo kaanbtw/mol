@@ -75,6 +75,7 @@ pub fn install_signal_handler() {
             unsafe {
                 read(read_fd, buf.as_mut_ptr().cast(), buf.len());
             }
+            crate::progress::on_interrupt();
             STOPPED.store(true, Ordering::Relaxed);
             signal_tracked(SIGTERM);
             thread::sleep(Duration::from_millis(200));
@@ -97,6 +98,16 @@ pub fn install_signal_handler() {
                 for d in dirs.iter() {
                     let _ = fs::remove_dir_all(d);
                 }
+                let prefix = format!("mol-{}-", std::process::id());
+                if let Ok(rd) = fs::read_dir(std::env::temp_dir()) {
+                    for ent in rd.flatten() {
+                        let name = ent.file_name();
+                        if name.to_string_lossy().starts_with(&prefix) {
+                            let _ = fs::remove_dir_all(ent.path());
+                        }
+                    }
+                }
+                unsafe { _exit(130) };
             }
             sweep_owned_temps();
             unsafe { _exit(130) };
@@ -165,9 +176,7 @@ fn sweep_owned_temps() {
 /// kill it before scratch directories are removed. The pid lock is held across
 /// the spawn, which closes the gap where a signal handler would miss it.
 pub fn tracked_output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
-    let mut pids = PIDS
-        .lock()
-        .map_err(|_| std::io::Error::other("pid lock"))?;
+    let mut pids = PIDS.lock().map_err(|_| std::io::Error::other("pid lock"))?;
     if STOPPED.load(Ordering::Relaxed) {
         drop(pids);
         park_until_exit();

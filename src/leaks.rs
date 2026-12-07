@@ -4,8 +4,8 @@
 //! in the test binary. Allocations that stay inside system libraries are ignored.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::exec::{self, ExitKind, RunSpec};
@@ -41,13 +41,7 @@ pub enum Verdict {
     Skip(&'static str),
 }
 
-pub fn check(
-    bin: &Path,
-    args: &[String],
-    stdin: &[u8],
-    cwd: &Path,
-    timeout: Duration,
-) -> Verdict {
+pub fn check(bin: &Path, args: &[String], stdin: &[u8], cwd: &Path, timeout: Duration) -> Verdict {
     let Some(tool) = which("leaks") else {
         note_once(SKIP_MISSING);
         return Verdict::Skip(SKIP_MISSING);
@@ -146,9 +140,12 @@ fn parse(text: &str, bin_name: &str) -> Option<Found> {
             detail: String::new(),
         });
     }
-    let mut detail = format!("{leaks} leak{} for {bytes} total leaked bytes", if leaks == 1 { "" } else { "s" });
+    let mut detail = format!(
+        "{leaks} leak{} for {bytes} total leaked bytes",
+        if leaks == 1 { "" } else { "s" }
+    );
     if !symbols.is_empty() {
-        detail.push_str("\n");
+        detail.push('\n');
         detail.push_str(&symbols.join(", "));
     }
     Some(Found { student, detail })
@@ -173,7 +170,10 @@ fn summary_line(line: &str) -> Option<(u64, u64)> {
     let left = head[..for_at].trim_end();
     let leak_at = left.rfind(" leak")?;
     let count_str = left[..leak_at].trim();
-    let count_str = count_str.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
+    let count_str = count_str
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap_or("");
     if !left[leak_at..].starts_with(" leak") {
         return None;
     }
@@ -242,13 +242,7 @@ fn numbered_frame(line: &str) -> Option<(u32, Frame)> {
         return None;
     }
     let symbol = parts.next().unwrap_or("").to_string();
-    Some((
-        idx,
-        Frame {
-            image,
-            symbol,
-        },
-    ))
+    Some((idx, Frame { image, symbol }))
 }
 
 fn student_symbol(stack: &[Frame], bin_name: &str) -> Option<String> {

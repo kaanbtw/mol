@@ -224,9 +224,9 @@ pub fn scan_tree(dir: &Path, expected: &[&str], kind: Kind, allow: &[&str]) -> N
     for name in &names {
         let path = dir.join(name);
         if path.is_dir() {
-            if name.ends_with(".dSYM") {
-                norm.warnings.push(format!("extra file {name}"));
-            } else if kind != Kind::Make && kind != Kind::LibMake && kind != Kind::LibScript {
+            if name.ends_with(".dSYM")
+                || (kind != Kind::Make && kind != Kind::LibMake && kind != Kind::LibScript)
+            {
                 norm.warnings.push(format!("extra file {name}"));
             }
             continue;

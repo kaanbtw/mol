@@ -46,7 +46,7 @@ pub fn render(lang: Lang, reports: &[ModuleReport]) -> String {
         box_block(
             lang,
             &mut out,
-            &tr(lang, "grand"),
+            tr(lang, "grand"),
             &format!("{}/100", fmt_percent(pct)),
             &[(tr(lang, "time"), fmt_time(ms))],
             &[],

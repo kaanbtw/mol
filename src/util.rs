@@ -162,7 +162,7 @@ pub fn truncate_bytes(data: &[u8], max: usize) -> String {
         }
     }
     if data.len() > max {
-        s.push_str("…");
+        s.push('…');
     }
     s
 }

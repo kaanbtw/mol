@@ -23,10 +23,10 @@ pub fn known_modules() -> Vec<&'static str> {
 pub fn detect(root: &Path) -> Vec<String> {
     if let Some(name) = root.file_name().and_then(|s| s.to_str()) {
         if let Some(m) = canon_module(name) {
-            if known_modules().iter().any(|k| *k == m) || !EXERCISES.is_empty() {
-                if canon_module(name).is_some() {
-                    return vec![m];
-                }
+            if (known_modules().iter().any(|k| *k == m) || !EXERCISES.is_empty())
+                && canon_module(name).is_some()
+            {
+                return vec![m];
             }
         }
     }

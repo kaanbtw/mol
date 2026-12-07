@@ -14,6 +14,7 @@ use crate::detect::{self, module_dir};
 use crate::exec::{self, ExitKind, Output, RunSpec, Scratch};
 use crate::model::*;
 use crate::norm::{self, calls_fn, defines_fn};
+use crate::progress;
 use crate::support::{BTREE_CREATE, CREATE_ELEM, STOCK_HEADER};
 use crate::util::{self, truncate_bytes};
 
@@ -36,7 +37,10 @@ fn asan_env() -> &'static [(&'static str, &'static str)] {
 }
 
 pub fn grade(opts: &GradeOpts) -> Result<Vec<ModuleReport>, String> {
+    let _ui = progress::Session::begin(opts.lang);
+    progress::checking_compiler();
     let cc = Cc::detect()?;
+    progress::compiler_ready();
     let cache = Cache::new(&opts.data_dir);
     let scratch = Scratch::new().map_err(|e| format!("scratch: {e}"))?;
     let modules = if opts.modules.is_empty() {
@@ -53,6 +57,16 @@ pub fn grade(opts: &GradeOpts) -> Result<Vec<ModuleReport>, String> {
             opts.root.display()
         ));
     }
+    let prepare_total = modules
+        .iter()
+        .map(|module| {
+            selected(module, &opts.only)
+                .iter()
+                .map(|ex| func_cases(ex))
+                .sum::<usize>()
+        })
+        .sum();
+    progress::set_prepare_total(prepare_total);
     let mut reports = Vec::new();
     for module in modules {
         let dir = module_dir(&opts.root, &module);
@@ -68,6 +82,21 @@ pub fn grade(opts: &GradeOpts) -> Result<Vec<ModuleReport>, String> {
     Ok(reports)
 }
 
+fn selected(module: &str, only: &[String]) -> Vec<&'static Exercise> {
+    let mut exercises = detect::by_module(module);
+    if !only.is_empty() {
+        exercises.retain(|e| only.iter().any(|id| id == e.id));
+    }
+    exercises
+}
+
+fn func_cases(ex: &Exercise) -> usize {
+    ex.tests
+        .iter()
+        .filter(|c| matches!(c, Case::Func { .. }))
+        .count()
+}
+
 fn grade_module(
     cc: &Cc,
     cache: &Cache,
@@ -77,10 +106,8 @@ fn grade_module(
     opts: &GradeOpts,
 ) -> ModuleReport {
     let started = Instant::now();
-    let mut exercises = detect::by_module(module);
-    if !opts.only.is_empty() {
-        exercises.retain(|e| opts.only.iter().any(|id| id == e.id));
-    }
+    let exercises = selected(module, &opts.only);
+    progress::begin_module(module, exercises.len());
     let mut out = Vec::with_capacity(exercises.len());
     let mut stopped = false;
     if opts.strict || opts.jobs <= 1 {
@@ -88,6 +115,7 @@ fn grade_module(
             let rep = grade_exercise(cc, cache, scratch, dir, ex);
             let pass = rep.full_pass();
             out.push(rep);
+            progress::exercise_done();
             if opts.strict && !pass {
                 stopped = true;
                 break;
@@ -117,11 +145,10 @@ fn grade_module(
         let mut slots: Vec<Option<ExReport>> = (0..n).map(|_| None).collect();
         while let Ok((i, rep)) = rx.recv() {
             slots[i] = Some(rep);
+            progress::exercise_done();
         }
-        for s in slots {
-            if let Some(r) = s {
-                out.push(r);
-            }
+        for r in slots.into_iter().flatten() {
+            out.push(r);
         }
     }
     ModuleReport {
@@ -622,6 +649,7 @@ fn run_linked_case(
     let obj = match test_object(cc, cache, source, includes, work, name, asan) {
         Ok(p) => p,
         Err(e) => {
+            progress::object_finished(asan);
             return TestReport {
                 name: name.into(),
                 status: Status::Fail,
@@ -629,6 +657,7 @@ fn run_linked_case(
             };
         }
     };
+    progress::object_finished(asan);
     let mut objs = vec![obj.clone()];
     objs.extend(student_objs.iter().cloned());
     if lib.is_file() {
@@ -700,6 +729,7 @@ fn run_linked_case(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_prog_case(
     name: &str,
     bin: &Path,
@@ -808,6 +838,7 @@ fn macos_leaks(
         crate::leaks::note_once(crate::leaks::SKIP_FAILED);
         return report;
     };
+    let _flight = progress::LeakTool::enter();
     match crate::leaks::check(bin, args, stdin, cwd, timeout) {
         crate::leaks::Verdict::Clean | crate::leaks::Verdict::Skip(_) => report,
         crate::leaks::Verdict::Leak { detail } => TestReport {
@@ -932,7 +963,9 @@ fn test_object(
     let c = dir.join(format!("{name}.c"));
     let o = dir.join(format!("{name}.o"));
     fs::write(&c, source).map_err(|e| e.to_string())?;
+    let _flight = progress::CompileFlight::enter(asan);
     let r = cc::compile_obj(cc, &c, &o, includes, asan);
+    drop(_flight);
     if !r.ok {
         return Err(r.stderr);
     }
@@ -956,6 +989,7 @@ fn rerun_asan(
     work: &Path,
     timeout: Duration,
 ) -> Result<Vec<TestReport>, String> {
+    progress::add_leak_total(func_cases(ex));
     let mut tests = Vec::new();
     match ex.kind {
         Kind::Objects | Kind::Program | Kind::LibMake | Kind::LibScript => {
@@ -1081,6 +1115,13 @@ fn rerun_asan(
     Ok(tests)
 }
 
+/// Touch `cc` so a missing compiler surfaces in `grade`.
+#[allow(dead_code)]
+fn _cc_version(cc: &Cc) -> &str {
+    let _ = Command::new(&cc.bin);
+    &cc.ident
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1093,11 +1134,4 @@ mod tests {
             assert!(!opts.contains("detect_leaks=0"), "{opts}");
         }
     }
-}
-
-/// Touch `cc` so a missing compiler surfaces in `grade`.
-#[allow(dead_code)]
-fn _cc_version(cc: &Cc) -> &str {
-    let _ = Command::new(&cc.bin);
-    &cc.ident
 }
