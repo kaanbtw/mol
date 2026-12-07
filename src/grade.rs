@@ -17,10 +17,23 @@ use crate::norm::{self, calls_fn, defines_fn};
 use crate::support::{BTREE_CREATE, CREATE_ELEM, STOCK_HEADER};
 use crate::util::{self, truncate_bytes};
 
-const ASAN_ENV: &[(&str, &str)] = &[(
+const ASAN_ENV_LINUX: &[(&str, &str)] = &[(
     "ASAN_OPTIONS",
     "detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=0",
 )];
+
+const ASAN_ENV_MACOS: &[(&str, &str)] = &[(
+    "ASAN_OPTIONS",
+    "detect_leaks=0:halt_on_error=1:abort_on_error=1:symbolize=0",
+)];
+
+fn asan_env() -> &'static [(&'static str, &'static str)] {
+    if cfg!(target_os = "macos") {
+        ASAN_ENV_MACOS
+    } else {
+        ASAN_ENV_LINUX
+    }
+}
 
 pub fn grade(opts: &GradeOpts) -> Result<Vec<ModuleReport>, String> {
     let cc = Cc::detect()?;
@@ -221,7 +234,7 @@ fn grade_exercise(
                 } = case
                 {
                     tests.push(run_prog_case(
-                        name, &bin, args, stdin, fixtures, *expect, &work, timeout, false,
+                        name, &bin, args, stdin, fixtures, *expect, &work, timeout, false, None,
                     ));
                 }
             }
@@ -326,7 +339,13 @@ fn grade_exercise(
         id: ex.id.into(),
         name: ex.name.into(),
         tests,
-        warnings: norm.warnings,
+        warnings: {
+            let mut warnings = norm.warnings;
+            if let Some(note) = crate::leaks::take_note() {
+                warnings.push(note);
+            }
+            warnings
+        },
         forbidden: norm.forbidden,
         earned,
         total: total.max(1),
@@ -653,7 +672,7 @@ fn run_linked_case(
         }
     }
     let arg_s: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-    let env: &[(&str, &str)] = if asan { ASAN_ENV } else { &[] };
+    let env: &[(&str, &str)] = if asan { asan_env() } else { &[] };
     let out = match exec::run(RunSpec {
         program: &bin,
         arg0: None,
@@ -672,7 +691,13 @@ fn run_linked_case(
             }
         }
     };
-    judge(name, &out, expected.as_bytes(), true, asan)
+    let report = judge(name, &out, expected.as_bytes(), true, asan);
+    if asan {
+        let plain = work.join(format!("run-{name}"));
+        macos_leaks(report, Some(&plain), &arg_s, b"", work, timeout)
+    } else {
+        report
+    }
 }
 
 fn run_prog_case(
@@ -685,6 +710,7 @@ fn run_prog_case(
     work: &Path,
     timeout: Duration,
     asan: bool,
+    leak_bin: Option<&Path>,
 ) -> TestReport {
     let cwd = work.join(format!("fx-{name}{}", if asan { "-asan" } else { "" }));
     if let Err(e) = fs::create_dir_all(&cwd) {
@@ -738,7 +764,7 @@ fn run_prog_case(
             }
         },
     };
-    let env: &[(&str, &str)] = if asan { ASAN_ENV } else { &[] };
+    let env: &[(&str, &str)] = if asan { asan_env() } else { &[] };
     let arg0 = matches!(expect, Expect::Argv0).then_some("mol-student");
     let out = match exec::run(RunSpec {
         program: bin,
@@ -759,7 +785,37 @@ fn run_prog_case(
         }
     };
     let must_zero = false;
-    judge(name, &out, &expected, must_zero, asan)
+    let report = judge(name, &out, &expected, must_zero, asan);
+    if asan {
+        macos_leaks(report, leak_bin, &arg_s, stdin, &cwd, timeout)
+    } else {
+        report
+    }
+}
+
+fn macos_leaks(
+    report: TestReport,
+    bin: Option<&Path>,
+    args: &[String],
+    stdin: &[u8],
+    cwd: &Path,
+    timeout: Duration,
+) -> TestReport {
+    if !cfg!(target_os = "macos") || report.status != Status::Pass {
+        return report;
+    }
+    let Some(bin) = bin.filter(|p| p.is_file()) else {
+        crate::leaks::note_once(crate::leaks::SKIP_FAILED);
+        return report;
+    };
+    match crate::leaks::check(bin, args, stdin, cwd, timeout) {
+        crate::leaks::Verdict::Clean | crate::leaks::Verdict::Skip(_) => report,
+        crate::leaks::Verdict::Leak { detail } => TestReport {
+            name: report.name,
+            status: Status::Asan,
+            detail,
+        },
+    }
 }
 
 fn join_lines(args: &[String]) -> Vec<u8> {
@@ -911,6 +967,7 @@ fn rerun_asan(
             if matches!(ex.kind, Kind::Program) {
                 let bin = work.join("prog-asan");
                 link_objs(cc, &objs, &bin, true)?;
+                let plain = work.join("prog");
                 for case in ex.tests {
                     if let Case::Prog {
                         name,
@@ -921,7 +978,16 @@ fn rerun_asan(
                     } = case
                     {
                         tests.push(run_prog_case(
-                            name, &bin, args, stdin, fixtures, *expect, work, timeout, true,
+                            name,
+                            &bin,
+                            args,
+                            stdin,
+                            fixtures,
+                            *expect,
+                            work,
+                            timeout,
+                            true,
+                            Some(&plain),
                         ));
                     }
                 }
@@ -985,6 +1051,7 @@ fn rerun_asan(
             };
             let bin = work.join("do-op-asan");
             link_objs(cc, &objs, &bin, true)?;
+            let plain = staged.join(ex.artifact);
             for case in ex.tests {
                 if let Case::Prog {
                     name,
@@ -995,7 +1062,16 @@ fn rerun_asan(
                 } = case
                 {
                     tests.push(run_prog_case(
-                        name, &bin, args, stdin, fixtures, *expect, work, timeout, true,
+                        name,
+                        &bin,
+                        args,
+                        stdin,
+                        fixtures,
+                        *expect,
+                        work,
+                        timeout,
+                        true,
+                        Some(&plain),
                     ));
                 }
             }
@@ -1003,6 +1079,20 @@ fn rerun_asan(
         Kind::Header => {}
     }
     Ok(tests)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sanitizer_leak_flag_matches_the_platform() {
+        let opts = super::asan_env()[0].1;
+        if cfg!(target_os = "macos") {
+            assert!(opts.contains("detect_leaks=0"), "{opts}");
+        } else {
+            assert!(opts.contains("detect_leaks=1"), "{opts}");
+            assert!(!opts.contains("detect_leaks=0"), "{opts}");
+        }
+    }
 }
 
 /// Touch `cc` so a missing compiler surfaces in `grade`.

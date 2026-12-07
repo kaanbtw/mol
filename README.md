@@ -33,7 +33,7 @@ mol update
 
 `--path` defaults to `.`. `--strict` stops at the first failing exercise. `--lang` is `en`, `fr`, or `es` for that run. Otherwise mol uses `MOL_LANG`, then `~/.mol/config`, then `LANG`.
 
-A run prints one line per exercise and a final score. Norm warnings (an unused `#include`, an extra file in the turn-in) are repeated there and do not change the score. A forbidden function, a crash, a timeout, or an AddressSanitizer error does.
+A run prints one line per exercise and a final score. Norm warnings (an unused `#include`, an extra file in the turn-in) are repeated there and do not change the score. A forbidden function, a crash, a timeout, or an AddressSanitizer error does. On macOS, leak checks use `leaks`.
 
 `mol update` looks for a release of `kaanbtw/mol`. If the release list cannot be reached, it tells you to rebuild from this clone.
 

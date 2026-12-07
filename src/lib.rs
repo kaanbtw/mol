@@ -8,6 +8,7 @@ pub mod detect;
 pub mod exec;
 pub mod grade;
 pub mod lang;
+pub mod leaks;
 pub mod model;
 pub mod norm;
 pub mod render;
