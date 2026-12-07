@@ -9,6 +9,10 @@ use mol::lang::Lang;
 use mol::model::{GradeOpts, Status};
 use mol::{grade, render};
 
+fn module_heading(module: &str) -> String {
+    format!("mol {} · {module}", env!("CARGO_PKG_VERSION"))
+}
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -693,7 +697,7 @@ fn assert_spinners_are_sequential(raw: &[u8]) {
             continue;
         }
         assert_eq!(
-            frame.matches("mol C12").count(),
+            frame.matches(&module_heading("C12")).count(),
             1,
             "live frame stacked a second copy:\n{frame}"
         );
@@ -870,7 +874,7 @@ fn terminal_shows_progress_without_changing_the_report() {
     );
     assert_spinners_are_sequential(&raw);
     let vis = terminal_text(&raw);
-    assert!(vis.contains("mol C12"), "{vis}");
+    assert!(vis.contains(&module_heading("C12")), "{vis}");
     assert!(vis.contains("100"), "{vis}");
     assert!(!has_spinner(&vis), "spinner left on screen:\n{vis}");
     let plain = temp_dir("pty-plain");
@@ -899,7 +903,10 @@ fn terminal_shows_progress_without_changing_the_report() {
         String::from_utf8_lossy(&raw)
     );
     let vis = terminal_text(&raw);
-    assert!(vis.contains("mol C12") && vis.contains("100"), "{vis}");
+    assert!(
+        vis.contains(&module_heading("C12")) && vis.contains("100"),
+        "{vis}"
+    );
     assert!(!has_spinner(&vis), "spinner left on screen:\n{vis}");
     let _ = fs::remove_dir_all(&base);
     let _ = fs::remove_dir_all(&data);
@@ -961,6 +968,104 @@ fn ctrl_c_clears_the_progress_line() {
         "spinner left after Ctrl-C:\n{vis}\nraw {}",
         String::from_utf8_lossy(&raw)
     );
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&data);
+}
+
+#[test]
+fn reference_ft_print_params_prints_one_argument() {
+    let dir = temp_dir("print-params");
+    let bin = dir.join("prog");
+    let src = root().join("suite/reference/C06/ex01/ft_print_params.c");
+    let status = Command::new("clang")
+        .args([
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-std=gnu17",
+            "-fsanitize=address",
+        ])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .unwrap();
+    assert!(status.success(), "clang {status:?}");
+    let out = Command::new(&bin).arg("a").output().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"a\n");
+    let none = Command::new(&bin).output().unwrap();
+    assert_eq!(none.stdout, b"");
+    let two = Command::new(&bin).args(["a", "b"]).output().unwrap();
+    assert_eq!(two.stdout, b"a\nb\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn leak_tool_cannot_write_the_terminal() {
+    let base = temp_dir("pty-leaks");
+    copy_dir(&root().join("suite/reference/C06"), &base.join("C06"));
+    let tool = base.join("fake-leaks");
+    fs::write(
+        &tool,
+        "#!/bin/sh\n\
+         ( echo LEAKTTY > /dev/tty ) 2>/dev/null || true\n\
+         sleep 0.45\n\
+         echo 'Process 1: 0 leaks for 0 total leaked bytes.'\n\
+         exit 0\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let data = temp_dir("pty-leaks-data");
+    let (master, slave) = open_pty();
+    let slave_err = slave.try_clone().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mol"))
+        .args(["ex00", "--path"])
+        .arg(base.join("C06"))
+        .env("MOL_HOME", &data)
+        .env("MOL_LANG", "en")
+        .env("MOL_LEAKS", &tool)
+        .env_remove("NO_COLOR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(slave))
+        .stderr(Stdio::from(slave_err))
+        .spawn()
+        .unwrap();
+    let capture = PtyCapture::start(master);
+    let status = child.wait().unwrap();
+    let raw = capture.finish();
+    let raw_text = String::from_utf8_lossy(&raw);
+    assert!(status.success(), "status {status:?}\n{raw_text}");
+    assert!(
+        !raw_text.contains("LEAKTTY"),
+        "leak tool wrote the terminal:\n{raw_text}"
+    );
+    assert!(
+        raw_text.contains("Checking leaks"),
+        "expected the leak phase in {raw_text:?}"
+    );
+    let frames = terminal_frames(&raw);
+    let mut spinning = 0;
+    for frame in &frames {
+        if !has_spinner(frame) {
+            continue;
+        }
+        spinning += 1;
+        assert_eq!(
+            frame.matches(&module_heading("C06")).count(),
+            1,
+            "live frame stacked a second copy:\n{frame}"
+        );
+    }
+    assert!(spinning >= 2, "leak phase never held a frame:\n{raw_text}");
+    let vis = terminal_text(&raw);
+    assert!(vis.contains(&module_heading("C06")), "{vis}");
+    assert!(!has_spinner(&vis), "spinner left on screen:\n{vis}");
     let _ = fs::remove_dir_all(&base);
     let _ = fs::remove_dir_all(&data);
 }

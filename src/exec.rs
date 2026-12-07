@@ -1,4 +1,4 @@
-//! Child processes in their own process group, with a timeout.
+//! Child processes in a new session, with a timeout.
 //! Scratch directories are removed on drop. The `mol` binary also installs a
 //! SIGINT/SIGTERM handler that SIGTERMs those groups, then SIGKILLs them, then
 //! exits 130.
@@ -22,6 +22,7 @@ type SigHandler = extern "C" fn(i32);
 // symbols (`*const c_void` / `*mut c_void`). A mismatched `write` or `read`
 // declaration is a suspicious runtime-symbol definition.
 unsafe extern "C" {
+    fn setsid() -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
     fn signal(sig: i32, handler: SigHandler) -> SigHandler;
     fn write(fd: i32, buf: *const c_void, n: usize) -> isize;
@@ -172,18 +173,20 @@ fn sweep_owned_temps() {
     }
 }
 
-/// Spawn `cmd` in its own process group and remember the pid so Ctrl-C can
-/// kill it before scratch directories are removed. The pid lock is held across
-/// the spawn, which closes the gap where a signal handler would miss it.
+/// Spawn `cmd` with no controlling terminal and remember the pid so Ctrl-C
+/// can kill its group before scratch directories are removed. The pid lock is
+/// held across the spawn, which closes the gap where a signal handler would
+/// miss it.
 pub fn tracked_output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
     let mut pids = PIDS.lock().map_err(|_| std::io::Error::other("pid lock"))?;
     if STOPPED.load(Ordering::Relaxed) {
         drop(pids);
         park_until_exit();
     }
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    detach(cmd);
     let child = cmd.spawn()?;
     let pid = child.id() as i32;
     pids.push(pid);
@@ -281,8 +284,8 @@ pub fn run(spec: RunSpec<'_>) -> Result<Output, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("TMPDIR", spec.cwd)
-        .env("TMP", spec.cwd)
-        .process_group(0);
+        .env("TMP", spec.cwd);
+    detach(&mut cmd);
     for (k, v) in spec.extra_env {
         cmd.env(k, v);
     }
@@ -372,6 +375,21 @@ pub fn run(spec: RunSpec<'_>) -> Result<Output, String> {
                 stderr,
             })
         }
+    }
+}
+
+/// New session, so the child cannot open the user's terminal as `/dev/tty`.
+/// `setsid` makes the child its own process-group leader (`pgid == pid`),
+/// which is what `kill(-pid)` already targets. A prior `setpgid` would make
+/// `setsid` fail.
+fn detach(cmd: &mut Command) {
+    unsafe {
+        cmd.pre_exec(|| {
+            if setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
 }
 

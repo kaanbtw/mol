@@ -91,8 +91,12 @@ pub fn render_with(lang: Lang, reports: &[ModuleReport], theme: Theme) -> String
     out
 }
 
+pub(crate) fn module_title(module: &str) -> String {
+    format!("mol {} · {module}", env!("CARGO_PKG_VERSION"))
+}
+
 fn push_module(out: &mut String, lang: Lang, report: &ModuleReport, theme: Theme) {
-    line(out, &paint(theme, "1", &format!("mol {}", report.module)));
+    line(out, &paint(theme, "1", &module_title(&report.module)));
     if report.stopped_early {
         line(
             out,
@@ -786,7 +790,7 @@ mod tests {
         let plain = render(Lang::En, &[clean.clone()]);
         let color = render_with(Lang::En, &[clean], Theme::color());
         assert!(!plain.contains('\u{1b}'));
-        assert!(plain.contains("mol C12"));
+        assert!(plain.contains(&super::module_title("C12")));
         assert!(plain.contains("100/100"));
         assert!(plain.contains("warnings: 1"));
         assert!(plain.contains("ex00 · Warning"));

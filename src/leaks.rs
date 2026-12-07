@@ -41,8 +41,18 @@ pub enum Verdict {
     Skip(&'static str),
 }
 
+/// `MOL_LEAKS` points at a stand-in (the pty test). On macOS the real tool is
+/// `leaks`. Elsewhere there is no leak pass unless that variable is set.
+pub(crate) fn tool_path() -> Option<PathBuf> {
+    match std::env::var("MOL_LEAKS") {
+        Ok(p) if !p.is_empty() => Some(PathBuf::from(p)),
+        _ if cfg!(target_os = "macos") => which("leaks"),
+        _ => None,
+    }
+}
+
 pub fn check(bin: &Path, args: &[String], stdin: &[u8], cwd: &Path, timeout: Duration) -> Verdict {
-    let Some(tool) = which("leaks") else {
+    let Some(tool) = tool_path() else {
         note_once(SKIP_MISSING);
         return Verdict::Skip(SKIP_MISSING);
     };

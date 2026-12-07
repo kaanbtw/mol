@@ -321,7 +321,7 @@ impl Pipe {
         if self.started {
             emit_stdout("");
         }
-        emit_stdout(&format!("mol {module}"));
+        emit_stdout(&crate::render::module_title(module));
         emit_stdout("");
         self.slots = vec![None; n];
         self.next = 0;
@@ -1015,7 +1015,35 @@ fn run_prog_case(
         }
     };
     let must_zero = false;
-    judge(name, &out, &expected, must_zero, asan)
+    let mut report = judge(name, &out, &expected, must_zero, asan);
+    if report.status != Status::Pass {
+        if !report.detail.ends_with('\n') {
+            report.detail.push('\n');
+        }
+        let program = arg0.map(str::to_string).unwrap_or_else(|| {
+            bin.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "prog".into())
+        });
+        report.detail.push_str(&invocation(&program, &arg_s));
+        report.detail.push('\n');
+    }
+    report
+}
+
+fn invocation(program: &str, args: &[String]) -> String {
+    let mut line = format!("ran  ./{program}");
+    for arg in args {
+        line.push(' ');
+        if arg.is_empty() || arg.chars().any(|c| c.is_whitespace()) {
+            line.push('"');
+            line.push_str(&arg.replace('\\', "\\\\").replace('"', "\\\""));
+            line.push('"');
+        } else {
+            line.push_str(arg);
+        }
+    }
+    line
 }
 
 fn join_lines(args: &[String]) -> Vec<u8> {
@@ -1284,7 +1312,7 @@ fn attach_sampled_leaks(
     work: &Path,
     timeout: Duration,
 ) {
-    if !cfg!(target_os = "macos") {
+    if crate::leaks::tool_path().is_none() {
         return;
     }
     let passing: Vec<usize> = tests
@@ -1410,5 +1438,14 @@ mod tests {
             assert!(opts.contains("detect_leaks=1"), "{opts}");
             assert!(!opts.contains("detect_leaks=0"), "{opts}");
         }
+    }
+
+    #[test]
+    fn failure_shows_the_command() {
+        assert_eq!(super::invocation("prog", &["a".into()]), "ran  ./prog a");
+        assert_eq!(
+            super::invocation("prog", &["a".into(), "b c".into()]),
+            "ran  ./prog a \"b c\""
+        );
     }
 }

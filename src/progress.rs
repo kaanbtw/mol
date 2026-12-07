@@ -613,7 +613,10 @@ fn compose_board(lang: Lang, frame: char, status: Option<&str>) -> (Vec<String>,
     for row in &rows {
         if row.module != module {
             module.clone_from(&row.module);
-            main.push(format!("\x1b[1mmol {module}\x1b[0m"));
+            main.push(format!(
+                "\x1b[1m{}\x1b[0m",
+                crate::render::module_title(&module)
+            ));
         }
         main.push(row_text(row, frame));
         if row.detail.trim().is_empty() {
