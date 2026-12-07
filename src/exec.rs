@@ -76,31 +76,29 @@ pub fn install_signal_handler() {
                 read(read_fd, buf.as_mut_ptr().cast(), buf.len());
             }
             STOPPED.store(true, Ordering::Relaxed);
-            let pids = PIDS.lock().ok().map(|g| g.clone()).unwrap_or_default();
-            for pid in &pids {
-                unsafe { kill(-pid, SIGTERM) };
-            }
+            signal_tracked(SIGTERM);
             thread::sleep(Duration::from_millis(200));
-            for pid in &pids {
-                unsafe { kill(-pid, SIGKILL) };
+            signal_tracked(SIGKILL);
+            // Hold both locks across the last kill and _exit. Spawn sites take
+            // the pid lock before they create a process, and scratch creation
+            // takes the scratch lock, so nothing new can appear after this.
+            let pids = PIDS.lock();
+            if let Ok(pids) = &pids {
+                for pid in pids.iter().copied() {
+                    unsafe {
+                        kill(-pid, SIGKILL);
+                        kill(pid, SIGKILL);
+                    }
+                }
             }
-            // Hold the lock across removal and _exit so Scratch::new cannot
-            // create another directory after this pass.
-            if let Ok(dirs) = SCRATCHES.lock() {
+            thread::sleep(Duration::from_millis(50));
+            let dirs = SCRATCHES.lock();
+            if let Ok(dirs) = &dirs {
                 for d in dirs.iter() {
                     let _ = fs::remove_dir_all(d);
                 }
-                let prefix = format!("mol-{}-", std::process::id());
-                if let Ok(rd) = fs::read_dir(std::env::temp_dir()) {
-                    for ent in rd.flatten() {
-                        let name = ent.file_name();
-                        if name.to_string_lossy().starts_with(&prefix) {
-                            let _ = fs::remove_dir_all(ent.path());
-                        }
-                    }
-                }
-                unsafe { _exit(130) };
             }
+            sweep_owned_temps();
             unsafe { _exit(130) };
         });
         unsafe {
@@ -114,6 +112,85 @@ pub fn install_signal_handler() {
 
 pub fn interrupted() -> bool {
     STOPPED.load(Ordering::Relaxed)
+}
+
+/// Block until the signal handler exits the process. Callers that notice an
+/// interrupt must not return into `main`, or the process exits with a grade
+/// status before scratch directories are removed.
+pub fn park_until_exit() -> ! {
+    loop {
+        thread::park_timeout(Duration::from_secs(3600));
+    }
+}
+
+fn signal_tracked(sig: i32) {
+    if let Ok(pids) = PIDS.lock() {
+        for pid in pids.iter().copied() {
+            unsafe {
+                kill(-pid, sig);
+                kill(pid, sig);
+            }
+        }
+    }
+}
+
+fn temp_name_is_ours(name: &str, pid: &str) -> bool {
+    let mut parts = name.split('-');
+    if parts.next() != Some("mol") {
+        return false;
+    }
+    parts.any(|part| part == pid)
+}
+
+fn sweep_owned_temps() {
+    let pid = std::process::id().to_string();
+    let Ok(rd) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        if !temp_name_is_ours(&name.to_string_lossy(), &pid) {
+            continue;
+        }
+        let path = ent.path();
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Spawn `cmd` in its own process group and remember the pid so Ctrl-C can
+/// kill it before scratch directories are removed. The pid lock is held across
+/// the spawn, which closes the gap where a signal handler would miss it.
+pub fn tracked_output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    let mut pids = PIDS
+        .lock()
+        .map_err(|_| std::io::Error::other("pid lock"))?;
+    if STOPPED.load(Ordering::Relaxed) {
+        drop(pids);
+        park_until_exit();
+    }
+    cmd.process_group(0);
+    let child = cmd.spawn()?;
+    let pid = child.id() as i32;
+    pids.push(pid);
+    drop(pids);
+    if STOPPED.load(Ordering::Relaxed) {
+        unsafe {
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+        }
+    }
+    let out = child.wait_with_output();
+    if let Ok(mut g) = PIDS.lock() {
+        g.retain(|p| *p != pid);
+    }
+    if STOPPED.load(Ordering::Relaxed) {
+        park_until_exit();
+    }
+    out
 }
 
 pub struct Scratch {
@@ -198,11 +275,15 @@ pub fn run(spec: RunSpec<'_>) -> Result<Output, String> {
     for (k, v) in spec.extra_env {
         cmd.env(k, v);
     }
+    let mut pids = PIDS.lock().map_err(|_| "pid lock".to_string())?;
+    if STOPPED.load(Ordering::Relaxed) {
+        drop(pids);
+        park_until_exit();
+    }
     let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
     let pid = child.id() as i32;
-    if let Ok(mut g) = PIDS.lock() {
-        g.push(pid);
-    }
+    pids.push(pid);
+    drop(pids);
     let mut guard = PidGuard { pid };
     if let Some(mut sin) = child.stdin.take() {
         let data = spec.stdin.to_vec();
@@ -241,6 +322,9 @@ pub fn run(spec: RunSpec<'_>) -> Result<Output, String> {
     guard.disarm();
     if let Ok(mut g) = PIDS.lock() {
         g.retain(|p| *p != pid);
+    }
+    if STOPPED.load(Ordering::Relaxed) {
+        park_until_exit();
     }
     let out_res = rx_out.recv().unwrap_or(Ok(Vec::new()));
     let err_res = rx_err.recv().unwrap_or(Ok(Vec::new()));

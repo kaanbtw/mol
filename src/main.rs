@@ -101,6 +101,9 @@ fn main() -> ExitCode {
             };
             match grade(&opts) {
                 Ok(reports) => {
+                    if exec::interrupted() {
+                        exec::park_until_exit();
+                    }
                     let text = render::render(lang, &reports);
                     let mut stdout = io::stdout().lock();
                     let _ = stdout.write_all(text.as_bytes());
@@ -114,6 +117,9 @@ fn main() -> ExitCode {
                     }
                 }
                 Err(e) => {
+                    if exec::interrupted() {
+                        exec::park_until_exit();
+                    }
                     eprintln!("mol: {e}");
                     ExitCode::from(2)
                 }

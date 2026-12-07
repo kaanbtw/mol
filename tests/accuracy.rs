@@ -269,8 +269,12 @@ fn ctrl_c_exits_130_and_leaves_the_turn_in_clean() {
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(130), "status {status:?}");
     assert_eq!(before, files_of(&base.join("C00")));
-    let leftover = fs::read_dir(&tmp).unwrap().count();
-    assert_eq!(leftover, 0, "scratch files left in TMPDIR");
+    let leftover: Vec<_> = fs::read_dir(&tmp)
+        .unwrap()
+        .flatten()
+        .map(|ent| ent.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(leftover.is_empty(), "scratch files left in TMPDIR: {leftover:?}");
     let _ = fs::remove_dir_all(&base);
     let _ = fs::remove_dir_all(&data);
     let _ = fs::remove_dir_all(&tmp);

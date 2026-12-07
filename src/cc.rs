@@ -61,46 +61,58 @@ impl Cc {
 }
 
 fn flag_ok(bin: &str, flag: &str) -> bool {
-    let src = "int main(void){return 0;}\n";
-    let dir = std::env::temp_dir().join(format!("mol-flag-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let c = dir.join("t.c");
-    let o = dir.join("t.o");
-    let _ = std::fs::write(&c, src);
-    let ok = Command::new(bin)
-        .args([
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-std=gnu17",
-            flag,
-            "-c",
-            c.to_str().unwrap(),
-            "-o",
-        ])
-        .arg(&o)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    let _ = std::fs::remove_dir_all(&dir);
-    ok
+    if exec::interrupted() {
+        return false;
+    }
+    let Ok(dir) = exec::Scratch::new() else {
+        return false;
+    };
+    let c = dir.path().join("t.c");
+    let o = dir.path().join("t.o");
+    let _ = std::fs::write(&c, "int main(void){return 0;}\n");
+    let mut cmd = Command::new(bin);
+    cmd.args([
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-std=gnu17",
+        flag,
+        "-c",
+        c.to_str().unwrap(),
+        "-o",
+    ])
+    .arg(&o)
+    .current_dir(dir.path())
+    .env("TMPDIR", dir.path())
+    .env("TMP", dir.path());
+    exec::tracked_output(&mut cmd)
+        .map(|out| out.status.success())
+        .unwrap_or(false)
 }
 
 fn asan_ok(bin: &str, flags: &[String]) -> bool {
-    let dir = std::env::temp_dir().join(format!("mol-asan-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let c = dir.join("a.c");
-    let bin_out = dir.join("a.out");
+    if exec::interrupted() {
+        return false;
+    }
+    let Ok(dir) = exec::Scratch::new() else {
+        return false;
+    };
+    let c = dir.path().join("a.c");
+    let bin_out = dir.path().join("a.out");
     let _ = std::fs::write(&c, "int main(void){return 0;}\n");
     let mut cmd = Command::new(bin);
     cmd.args(flags)
         .arg("-fsanitize=address")
         .arg(&c)
         .arg("-o")
-        .arg(&bin_out);
-    let ok = cmd.output().map(|o| o.status.success()).unwrap_or(false);
-    let _ = std::fs::remove_dir_all(&dir);
-    exec::remove_dsym(&std::env::temp_dir());
+        .arg(&bin_out)
+        .current_dir(dir.path())
+        .env("TMPDIR", dir.path())
+        .env("TMP", dir.path());
+    let ok = exec::tracked_output(&mut cmd)
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    exec::remove_dsym(dir.path());
     ok
 }
 
@@ -132,7 +144,7 @@ pub fn compile_obj(
         cmd.current_dir(dir);
         cmd.env("TMPDIR", dir);
     }
-    match cmd.output() {
+    match exec::tracked_output(&mut cmd) {
         Ok(o) => {
             if let Some(dir) = out.parent() {
                 exec::remove_dsym(dir);
@@ -167,7 +179,7 @@ pub fn link(cc: &Cc, objs: &[PathBuf], out: &Path, asan: bool) -> CompileOut {
         cmd.current_dir(dir);
         cmd.env("TMPDIR", dir);
     }
-    match cmd.output() {
+    match exec::tracked_output(&mut cmd) {
         Ok(o) => {
             if let Some(dir) = out.parent() {
                 exec::remove_dsym(dir);
