@@ -84,10 +84,22 @@ pub fn install_signal_handler() {
             for pid in &pids {
                 unsafe { kill(-pid, SIGKILL) };
             }
+            // Hold the lock across removal and _exit so Scratch::new cannot
+            // create another directory after this pass.
             if let Ok(dirs) = SCRATCHES.lock() {
                 for d in dirs.iter() {
                     let _ = fs::remove_dir_all(d);
                 }
+                let prefix = format!("mol-{}-", std::process::id());
+                if let Ok(rd) = fs::read_dir(std::env::temp_dir()) {
+                    for ent in rd.flatten() {
+                        let name = ent.file_name();
+                        if name.to_string_lossy().starts_with(&prefix) {
+                            let _ = fs::remove_dir_all(ent.path());
+                        }
+                    }
+                }
+                unsafe { _exit(130) };
             }
             unsafe { _exit(130) };
         });
@@ -119,10 +131,14 @@ impl Scratch {
                 .unwrap_or(0),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
+        // Create and register under the same lock the signal handler holds
+        // until it exits, so a directory cannot appear after cleanup.
+        let mut guard = SCRATCHES
+            .lock()
+            .map_err(|_| std::io::Error::other("scratch lock"))?;
         fs::create_dir_all(&path)?;
-        if let Ok(mut g) = SCRATCHES.lock() {
-            g.push(path.clone());
-        }
+        guard.push(path.clone());
+        drop(guard);
         Ok(Self { path })
     }
 
