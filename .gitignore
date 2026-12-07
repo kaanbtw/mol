@@ -1,0 +1,7 @@
+/target
+**/*.dSYM
+**/*.o
+**/a.out
+__pycache__/
+*.moltmp
+.DS_Store

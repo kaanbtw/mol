@@ -1,0 +1,92 @@
+[
+  {
+    "name": "missing-newline",
+    "module": "C00",
+    "exercise": "ex01",
+    "expect": "fail"
+  },
+  {
+    "name": "off-by-one",
+    "module": "C00",
+    "exercise": "ex01",
+    "expect": "fail"
+  },
+  {
+    "name": "int-min",
+    "module": "C00",
+    "exercise": "ex07",
+    "expect": "fail"
+  },
+  {
+    "name": "forbidden-printf",
+    "module": "C00",
+    "exercise": "ex07",
+    "expect": "forbidden"
+  },
+  {
+    "name": "empty-is-alpha",
+    "module": "C02",
+    "exercise": "ex02",
+    "expect": "fail"
+  },
+  {
+    "name": "asan-off-by-one",
+    "module": "C07",
+    "exercise": "ex00",
+    "expect": "asan"
+  },
+  {
+    "name": "asan-leak",
+    "module": "C07",
+    "exercise": "ex00",
+    "expect": "asan"
+  },
+  {
+    "name": "split-empty-tokens",
+    "module": "C07",
+    "exercise": "ex05",
+    "expect": "fail"
+  },
+  {
+    "name": "crash-null",
+    "module": "C01",
+    "exercise": "ex06",
+    "expect": "crash"
+  },
+  {
+    "name": "timeout-loop",
+    "module": "C00",
+    "exercise": "ex00",
+    "expect": "timeout"
+  },
+  {
+    "name": "unused-include",
+    "module": "C01",
+    "exercise": "ex06",
+    "expect": "warn"
+  },
+  {
+    "name": "extra-file",
+    "module": "C01",
+    "exercise": "ex06",
+    "expect": "extra"
+  },
+  {
+    "name": "syntax-error",
+    "module": "C01",
+    "exercise": "ex06",
+    "expect": "compile"
+  },
+  {
+    "name": "do-op-message",
+    "module": "C11",
+    "exercise": "ex05",
+    "expect": "fail"
+  },
+  {
+    "name": "sqrt-zero",
+    "module": "C05",
+    "exercise": "ex05",
+    "expect": "fail"
+  }
+]
