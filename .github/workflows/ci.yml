@@ -47,3 +47,7 @@ jobs:
         run: |
           cargo test --offline --no-run --target aarch64-apple-darwin
           cargo test --offline --no-run --target x86_64-apple-darwin
+      - name: unit tests on Apple Silicon
+        # macos-latest is arm64, where variadic C calls (ioctl, fcntl) pass
+        # their arguments differently: the terminal-size test reads a real pty.
+        run: cargo test --offline --lib --target aarch64-apple-darwin

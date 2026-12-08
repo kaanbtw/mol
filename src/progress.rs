@@ -7,7 +7,7 @@
 //! take its place. `NO_COLOR` keeps the single-line status (no ANSI). Stderr
 //! that is not a terminal gets none of this; result lines are printed instead.
 
-use std::ffi::c_void;
+use std::ffi::{c_ulong, c_void};
 use std::io::{self, IsTerminal};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -490,11 +490,13 @@ fn redraw(lang: Lang, mem: &mut Memory) {
         view.leak_compiled,
     );
     let frame = FRAMES[mem.frame % FRAMES.len()];
-    let board = if board_lines_ready() {
-        mem.frame = mem.frame.wrapping_add(1);
-        Some(compose_board(lang, frame, body.as_deref()))
-    } else {
-        None
+    let size = term_cells();
+    let board = match size {
+        Some(size) if board_lines_ready() => {
+            mem.frame = mem.frame.wrapping_add(1);
+            Some((size, compose_board(lang, frame, body.as_deref())))
+        }
+        _ => None,
     };
     let _guard = lock(&WRITE);
     if STOP.load(Ordering::Relaxed) {
@@ -510,10 +512,14 @@ fn redraw(lang: Lang, mem: &mut Memory) {
         emit_line(&prepared_line(lang, view.leak_compiled, true));
         mem.leak_announced = true;
     }
-    if let Some(lines) = board {
-        paint_board_locked(&lines);
+    if let Some((size, lines)) = board {
+        paint_board_locked(size, &lines);
     } else if let Some(body) = body {
         mem.frame = mem.frame.wrapping_add(1);
+        if LIVE.load(Ordering::Relaxed) > 0 {
+            // The size stopped being readable: drop the board for the status line.
+            erase_live_locked();
+        }
         paint(&frame_line(frame, &body));
     } else {
         erase_shown();
@@ -840,8 +846,7 @@ fn char_width(c: char) -> usize {
     }
 }
 
-fn paint_board_locked(parts: &(Vec<String>, Vec<String>)) {
-    let (cols, rows) = term_cells();
+fn paint_board_locked((cols, rows): (usize, usize), parts: &(Vec<String>, Vec<String>)) {
     let lines = arrange(&parts.0, &parts.1, cols, rows);
     if lines.is_empty() {
         erase_live_locked();
@@ -867,7 +872,7 @@ fn erase_live_locked() {
         return;
     }
     let last = COLS.swap(0, Ordering::Relaxed);
-    if shrunk(last, term_cells().0) {
+    if term_cells().is_some_and(|(cols, _)| shrunk(last, cols)) {
         // The frame was rewrapped by the resize: its row count is unknown.
         raw_write(b"\r\x1b[H\x1b[J\x1b[?25h");
     } else {
@@ -973,9 +978,9 @@ fn visual_width(text: &str) -> usize {
 }
 
 #[cfg(target_os = "linux")]
-const TIOCGWINSZ: u64 = 0x5413;
+const TIOCGWINSZ: c_ulong = 0x5413;
 #[cfg(target_os = "macos")]
-const TIOCGWINSZ: u64 = 0x40087468;
+const TIOCGWINSZ: c_ulong = 0x40087468;
 
 #[repr(C)]
 struct Winsize {
@@ -986,22 +991,31 @@ struct Winsize {
 }
 
 unsafe extern "C" {
-    fn ioctl(fd: i32, req: u64, arg: *mut Winsize) -> i32;
+    // `int ioctl(int, unsigned long, ...)` is variadic. On Apple Silicon
+    // variadic arguments are passed on the stack, so the old fixed-arity
+    // declaration handed ioctl a garbage pointer: the size read failed (or
+    // wrote to a random address), the board assumed 80x24, and in a shorter
+    // window the frame scrolled off the top, out of reach of the cursor-up,
+    // so every redraw was printed under the previous one.
+    fn ioctl(fd: i32, req: c_ulong, ...) -> i32;
 }
 
-fn term_cells() -> (usize, usize) {
+fn winsize(fd: i32) -> Option<(usize, usize)> {
     let mut ws = Winsize {
         ws_row: 0,
         ws_col: 0,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let rc = unsafe { ioctl(2, TIOCGWINSZ, &mut ws) };
-    if rc == 0 && ws.ws_col >= 20 && ws.ws_row >= 4 {
-        (ws.ws_col as usize, ws.ws_row as usize)
-    } else {
-        (80, 24)
-    }
+    let rc = unsafe { ioctl(fd, TIOCGWINSZ, &mut ws as *mut Winsize) };
+    (rc == 0 && ws.ws_col >= 20 && ws.ws_row >= 4).then(|| (ws.ws_col as usize, ws.ws_row as usize))
+}
+
+/// Columns and rows of the terminal, or `None` when no standard stream can
+/// tell. Without a known height the board cannot be kept on screen, so the
+/// single status line is used instead.
+fn term_cells() -> Option<(usize, usize)> {
+    [2, 1, 0].into_iter().find_map(winsize)
 }
 
 fn erase_bytes(plain: bool, width: usize) -> Vec<u8> {
@@ -1260,6 +1274,51 @@ mod tests {
         let long = clip_visible(&"x".repeat(40), 10);
         assert!(long.contains('…'), "{long}");
         assert!(long.len() < 40, "{long}");
+    }
+
+    /// The size must come back through the variadic `ioctl`. With the old
+    /// fixed-arity declaration this read failed on Apple Silicon and the
+    /// board assumed 80x24 in any window.
+    #[test]
+    fn terminal_size_is_read_from_a_real_pty() {
+        unsafe extern "C" {
+            fn openpty(
+                amaster: *mut i32,
+                aslave: *mut i32,
+                name: *mut i8,
+                termp: *const c_void,
+                winp: *const Winsize,
+            ) -> i32;
+            fn close(fd: i32) -> i32;
+        }
+        for (cols, rows) in [(37u16, 11u16), (132, 9)] {
+            let ws = Winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            let (mut master, mut slave) = (-1, -1);
+            let rc = unsafe {
+                openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    &ws,
+                )
+            };
+            assert_eq!(rc, 0, "openpty");
+            let got = winsize(slave);
+            unsafe {
+                close(slave);
+                close(master);
+            }
+            assert_eq!(got, Some((cols as usize, rows as usize)));
+        }
+        // A pipe or file is not a terminal: no size, so no board.
+        let file = std::fs::File::open("Cargo.toml").unwrap();
+        assert_eq!(winsize(std::os::unix::io::AsRawFd::as_raw_fd(&file)), None);
     }
 
     #[test]

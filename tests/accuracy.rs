@@ -745,9 +745,12 @@ fn open_pty() -> (fs::File, fs::File) {
             aslave: *mut i32,
             name: *mut i8,
             termp: *mut u8,
-            winp: *mut u8,
+            winp: *const [u16; 4],
         ) -> i32;
     }
+    // A real size, like any terminal window. mol shows the live board only
+    // when it can read the height (rows, cols, xpixel, ypixel).
+    let size: [u16; 4] = [40, 100, 0, 0];
     let mut master = 0;
     let mut slave = 0;
     let rc = unsafe {
@@ -756,7 +759,7 @@ fn open_pty() -> (fs::File, fs::File) {
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            &size,
         )
     };
     assert_eq!(rc, 0, "openpty");
@@ -807,7 +810,8 @@ fn read_pty(
     use std::io::Read;
     use std::os::unix::io::AsRawFd;
     extern "C" {
-        fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+        // Variadic in C; see src/exec.rs.
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     }
     const F_GETFL: i32 = 3;
     const F_SETFL: i32 = 4;

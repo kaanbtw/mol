@@ -29,7 +29,9 @@ unsafe extern "C" {
     fn read(fd: i32, buf: *mut c_void, n: usize) -> isize;
     fn pipe(fds: *mut i32) -> i32;
     fn _exit(code: i32) -> !;
-    fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+    // Variadic in C: on Apple Silicon a fixed-arity declaration passes `arg`
+    // in a register while fcntl reads it from the stack.
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
 }
 
 const SIGINT: i32 = 2;
