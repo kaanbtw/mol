@@ -1,0 +1,16 @@
+#!/bin/bash
+# gcc-compatible driver for aarch64-unknown-linux-musl.
+# Rustc invokes the linker as a C compiler and passes -no-pie, which clang
+# does not forward. Drop that flag, force a non-PIE link, and use the lld
+# shipped with this rustc so it accepts the objects rustc just emitted.
+set -euo pipefail
+host=$(rustc -vV | awk '/^host:/ { print $2 }')
+lld="$(rustc --print sysroot)/lib/rustlib/${host}/bin/gcc-ld/ld.lld"
+args=()
+for a in "$@"; do
+  if [[ "$a" == "-no-pie" ]]; then
+    continue
+  fi
+  args+=("$a")
+done
+exec clang --target=aarch64-unknown-linux-musl -fuse-ld="$lld" -fno-pie "${args[@]}"

@@ -14,22 +14,48 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    env:
+      # Fully static musl. Ubuntu's gnu targets need glibc 2.39, which the
+      # 42 school machines do not have. Non-PIE so `file` reports
+      # "statically linked" and `ldd` reports "not a dynamic executable".
+      RUSTFLAGS: -D warnings -C target-feature=+crt-static -C relocation-model=static
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-musl-cc
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
-      - name: arm64 linker
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-      - name: build
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - name: aarch64 musl linker
         run: |
-          cargo build --release --target x86_64-unknown-linux-gnu
-          cargo build --release --target aarch64-unknown-linux-gnu
-          cp target/x86_64-unknown-linux-gnu/release/mol mol-linux-x86_64
-          cp target/aarch64-unknown-linux-gnu/release/mol mol-linux-aarch64
+          sudo apt-get update
+          sudo apt-get install -y clang file binutils
+          mkdir -p "$HOME/.local/bin"
+          cp .github/scripts/aarch64-linux-musl-cc "$HOME/.local/bin/aarch64-linux-musl-cc"
+          chmod +x "$HOME/.local/bin/aarch64-linux-musl-cc"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: build
+        run: |
+          cargo build --release --target x86_64-unknown-linux-musl
+          cargo build --release --target aarch64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/mol mol-linux-x86_64
+          cp target/aarch64-unknown-linux-musl/release/mol mol-linux-aarch64
           chmod +x mol-linux-x86_64 mol-linux-aarch64
+          file mol-linux-x86_64 mol-linux-aarch64
+          for bin in mol-linux-x86_64 mol-linux-aarch64; do
+            if ! file "$bin" | grep -q 'statically linked'; then
+              echo "$bin is not statically linked" >&2
+              exit 1
+            fi
+            if readelf -l "$bin" | grep -q 'Requesting program interpreter'; then
+              echo "$bin has a dynamic interpreter" >&2
+              exit 1
+            fi
+          done
+          if ! ldd mol-linux-x86_64 2>&1 | grep -q 'not a dynamic executable'; then
+            echo "mol-linux-x86_64 is a dynamic executable" >&2
+            ldd mol-linux-x86_64 || true
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: linux-bins
