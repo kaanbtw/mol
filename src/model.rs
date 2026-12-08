@@ -59,6 +59,8 @@ impl Case {
 #[derive(Clone, Copy)]
 pub enum Expect {
     Text(&'static str),
+    /// An error message: stdout is empty and stderr is exactly this text.
+    Stderr(&'static str),
     /// stdout is `argv[0]` plus a newline.
     Argv0,
     /// each argument after argv[0], in order, one per line.

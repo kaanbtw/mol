@@ -1519,7 +1519,7 @@ pub static EXERCISES: &[Exercise] = &[
         name: "ft_strdup",
         files: &["ft_strdup.c"],
         kind: Kind::Objects,
-        allow: &["malloc", "free"],
+        allow: &["malloc"],
         timeout_ms: 2000,
         tests: &[
             Case::Func {
@@ -1543,7 +1543,7 @@ pub static EXERCISES: &[Exercise] = &[
         name: "ft_range",
         files: &["ft_range.c"],
         kind: Kind::Objects,
-        allow: &["malloc", "free"],
+        allow: &["malloc"],
         timeout_ms: 2000,
         tests: &[
             Case::Func {
@@ -1567,7 +1567,7 @@ pub static EXERCISES: &[Exercise] = &[
         name: "ft_ultimate_range",
         files: &["ft_ultimate_range.c"],
         kind: Kind::Objects,
-        allow: &["malloc", "free"],
+        allow: &["malloc"],
         timeout_ms: 2000,
         tests: &[
             Case::Func {
@@ -1591,7 +1591,7 @@ pub static EXERCISES: &[Exercise] = &[
         name: "ft_strjoin",
         files: &["ft_strjoin.c"],
         kind: Kind::Objects,
-        allow: &["malloc", "free"],
+        allow: &["malloc"],
         timeout_ms: 2000,
         tests: &[
             Case::Func {
@@ -1613,7 +1613,7 @@ pub static EXERCISES: &[Exercise] = &[
         module: "C07",
         id: "ex04",
         name: "ft_convert_base",
-        files: &["ft_convert_base.c"],
+        files: &["ft_convert_base.c", "ft_convert_base2.c"],
         kind: Kind::Objects,
         allow: &["malloc", "free"],
         timeout_ms: 2000,
@@ -1639,7 +1639,7 @@ pub static EXERCISES: &[Exercise] = &[
         name: "ft_split",
         files: &["ft_split.c"],
         kind: Kind::Objects,
-        allow: &["malloc", "free"],
+        allow: &["malloc"],
         timeout_ms: 2000,
         tests: &[
             Case::Func {
@@ -1811,7 +1811,7 @@ pub static EXERCISES: &[Exercise] = &[
         module: "C09",
         id: "ex01",
         name: "libft",
-        files: &["Makefile", "ft_putchar.c", "ft_swap.c", "ft_putstr.c", "ft_strlen.c", "ft_strcmp.c"],
+        files: &["Makefile"],
         kind: Kind::LibMake,
         allow: &["write"],
         timeout_ms: 2000,
@@ -1831,7 +1831,7 @@ pub static EXERCISES: &[Exercise] = &[
         name: "ft_split",
         files: &["ft_split.c"],
         kind: Kind::Objects,
-        allow: &["malloc", "free"],
+        allow: &["malloc"],
         timeout_ms: 2000,
         tests: &[
             Case::Func {
@@ -1853,9 +1853,9 @@ pub static EXERCISES: &[Exercise] = &[
         module: "C10",
         id: "ex00",
         name: "ft_display_file",
-        files: &["ft_display_file.c"],
-        kind: Kind::Program,
-        allow: &["open", "close", "read", "write"],
+        files: &["Makefile", "ft_display_file.c"],
+        kind: Kind::Make,
+        allow: &["close", "open", "read", "write"],
         timeout_ms: 2000,
         tests: &[
             Case::Prog {
@@ -1863,21 +1863,21 @@ pub static EXERCISES: &[Exercise] = &[
                 args: &[],
                 stdin: b"",
                 fixtures: &[],
-                expect: Expect::Text(include_str!("../suite/expected/C10/ex00/miss.txt")),
+                expect: Expect::Stderr(include_str!("../suite/expected/C10/ex00/miss.txt")),
             },
             Case::Prog {
                 name: "many",
                 args: &["a", "b"],
                 stdin: b"",
                 fixtures: &[("a", include_bytes!("../suite/blobs/C10/ex00/many__a"))],
-                expect: Expect::Text(include_str!("../suite/expected/C10/ex00/many.txt")),
+                expect: Expect::Stderr(include_str!("../suite/expected/C10/ex00/many.txt")),
             },
             Case::Prog {
                 name: "bad",
                 args: &["no-such"],
                 stdin: b"",
                 fixtures: &[],
-                expect: Expect::Text(include_str!("../suite/expected/C10/ex00/bad.txt")),
+                expect: Expect::Stderr(include_str!("../suite/expected/C10/ex00/bad.txt")),
             },
             Case::Prog {
                 name: "ok",
@@ -1922,15 +1922,15 @@ pub static EXERCISES: &[Exercise] = &[
                 expect: Expect::Text(include_str!("../suite/expected/C10/ex00/m3.txt")),
             },
         ],
-        artifact: "",
+        artifact: "ft_display_file",
     },
     Exercise {
         module: "C10",
         id: "ex01",
         name: "ft_cat",
-        files: &["ft_cat.c"],
-        kind: Kind::Program,
-        allow: &["open", "close", "read", "write"],
+        files: &["Makefile", "ft_cat.c"],
+        kind: Kind::Make,
+        allow: &["close", "open", "read", "write", "strerror", "basename"],
         timeout_ms: 2000,
         tests: &[
             Case::Prog {
@@ -1952,6 +1952,13 @@ pub static EXERCISES: &[Exercise] = &[
                 args: &["e"],
                 stdin: b"",
                 fixtures: &[("e", include_bytes!("../suite/blobs/C10/ex01/empty__e"))],
+                expect: Expect::System("cat"),
+            },
+            Case::Prog {
+                name: "missing",
+                args: &["a", "nope", "b"],
+                stdin: b"",
+                fixtures: &[("a", include_bytes!("../suite/blobs/C10/ex01/missing__a")), ("b", include_bytes!("../suite/blobs/C10/ex01/missing__b"))],
                 expect: Expect::System("cat"),
             },
             Case::Prog {
@@ -2032,15 +2039,15 @@ pub static EXERCISES: &[Exercise] = &[
                 expect: Expect::System("cat"),
             },
         ],
-        artifact: "",
+        artifact: "ft_cat",
     },
     Exercise {
         module: "C10",
         id: "ex02",
         name: "ft_tail",
-        files: &["ft_tail.c"],
-        kind: Kind::Program,
-        allow: &["open", "close", "read", "write", "lseek", "malloc", "free"],
+        files: &["Makefile", "ft_tail.c"],
+        kind: Kind::Make,
+        allow: &["close", "open", "read", "write", "malloc", "free", "strerror", "basename"],
         timeout_ms: 2000,
         tests: &[
             Case::Prog {
@@ -2048,13 +2055,6 @@ pub static EXERCISES: &[Exercise] = &[
                 args: &["-c", "3", "a"],
                 stdin: b"",
                 fixtures: &[("a", include_bytes!("../suite/blobs/C10/ex02/last__a"))],
-                expect: Expect::System("tail"),
-            },
-            Case::Prog {
-                name: "plus",
-                args: &["-c", "+2", "a"],
-                stdin: b"",
-                fixtures: &[("a", include_bytes!("../suite/blobs/C10/ex02/plus__a"))],
                 expect: Expect::System("tail"),
             },
             Case::Prog {
@@ -2080,9 +2080,16 @@ pub static EXERCISES: &[Exercise] = &[
             },
             Case::Prog {
                 name: "empty",
-                args: &["-c", "+1", "a", "e", "b"],
+                args: &["-c", "3", "a", "e", "b"],
                 stdin: b"",
                 fixtures: &[("a", include_bytes!("../suite/blobs/C10/ex02/empty__a")), ("e", include_bytes!("../suite/blobs/C10/ex02/empty__e")), ("b", include_bytes!("../suite/blobs/C10/ex02/empty__b"))],
+                expect: Expect::System("tail"),
+            },
+            Case::Prog {
+                name: "missing",
+                args: &["-c", "3", "a", "nope", "b"],
+                stdin: b"",
+                fixtures: &[("a", include_bytes!("../suite/blobs/C10/ex02/missing__a")), ("b", include_bytes!("../suite/blobs/C10/ex02/missing__b"))],
                 expect: Expect::System("tail"),
             },
             Case::Prog {
@@ -2191,15 +2198,15 @@ pub static EXERCISES: &[Exercise] = &[
                 expect: Expect::System("tail"),
             },
         ],
-        artifact: "",
+        artifact: "ft_tail",
     },
     Exercise {
         module: "C10",
         id: "ex03",
         name: "ft_hexdump",
-        files: &["ft_hexdump.c"],
-        kind: Kind::Program,
-        allow: &["open", "close", "read", "write", "malloc", "free"],
+        files: &["Makefile", "ft_hexdump.c"],
+        kind: Kind::Make,
+        allow: &["close", "open", "read", "write", "malloc", "free", "strerror", "basename"],
         timeout_ms: 2000,
         tests: &[
             Case::Prog {
@@ -2235,6 +2242,13 @@ pub static EXERCISES: &[Exercise] = &[
                 args: &["-C", "r"],
                 stdin: b"",
                 fixtures: &[("r", include_bytes!("../suite/blobs/C10/ex03/star__r"))],
+                expect: Expect::System("hexdump"),
+            },
+            Case::Prog {
+                name: "missing",
+                args: &["-C", "a", "nope", "c"],
+                stdin: b"",
+                fixtures: &[("a", include_bytes!("../suite/blobs/C10/ex03/missing__a")), ("c", include_bytes!("../suite/blobs/C10/ex03/missing__c"))],
                 expect: Expect::System("hexdump"),
             },
             Case::Prog {
@@ -2329,7 +2343,7 @@ pub static EXERCISES: &[Exercise] = &[
                 expect: Expect::System("hexdump"),
             },
         ],
-        artifact: "",
+        artifact: "ft_hexdump",
     },
     Exercise {
         module: "C11",
@@ -2361,7 +2375,7 @@ pub static EXERCISES: &[Exercise] = &[
         name: "ft_map",
         files: &["ft_map.c"],
         kind: Kind::Objects,
-        allow: &["malloc", "free"],
+        allow: &["malloc"],
         timeout_ms: 2000,
         tests: &[
             Case::Func {
@@ -2678,7 +2692,7 @@ pub static EXERCISES: &[Exercise] = &[
         name: "ft_create_elem",
         files: &["ft_list.h", "ft_create_elem.c"],
         kind: Kind::Objects,
-        allow: &["malloc", "free"],
+        allow: &["malloc"],
         timeout_ms: 2000,
         tests: &[
             Case::Func {
@@ -2868,7 +2882,7 @@ pub static EXERCISES: &[Exercise] = &[
         module: "C12",
         id: "ex08",
         name: "ft_list_reverse",
-        files: &["ft_list.h", "ft_list_reverse.c"],
+        files: &["ft_list_reverse.c"],
         kind: Kind::Objects,
         allow: &[],
         timeout_ms: 2000,
@@ -3110,7 +3124,7 @@ pub static EXERCISES: &[Exercise] = &[
         name: "btree_create_node",
         files: &["ft_btree.h", "btree_create_node.c"],
         kind: Kind::Objects,
-        allow: &["malloc", "free"],
+        allow: &["malloc"],
         timeout_ms: 2000,
         tests: &[
             Case::Func {

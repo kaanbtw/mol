@@ -95,6 +95,10 @@ class Ex:
         self.artifact = artifact
         self.tests: list[dict] = []
         self.dir = REF / module / eid
+        # Headers the moulinette supplies itself (not part of the turn-in).
+        self.provided: dict[str, str] = {}
+        # Files the moulinette puts next to the turn-in before building (C09 ex01).
+        self.tree: dict[str, str] = {}
         EXERCISES.append(self)
 
     def add_sources(self, mapping: dict[str, str]) -> None:
@@ -188,6 +192,7 @@ def add_func_checked(ex: Ex, tname: str, main_src: str, expect: bytes, args: lis
     with tempfile.TemporaryDirectory(prefix="molgen-") as td:
         tdp = Path(td)
         incs = [ex.dir]
+        headers = {**ex.provided, **(headers or {})}
         if headers:
             hdir = tdp / "inc"
             hdir.mkdir()
@@ -256,6 +261,11 @@ def add_prog_checked(ex: Ex, tname: str, args: list[str], stdin: bytes, fixtures
             if got != text:
                 raise SystemExit(f"{ex.module}/{ex.eid}/{tname}\n expected {text!r}\n got      {got!r}")
             ex.tests.append({"kind": "prog", "name": tname, "args": args, "stdin": stdin, "fixtures": fixtures, "expect": ("text", text)})
+        elif mode == "stderr":
+            # An error message: nothing on stdout, the message on stderr.
+            if got != b"" or proc.stderr != text:
+                raise SystemExit(f"{ex.module}/{ex.eid}/{tname}\n expected stderr {text!r}\n got stdout {got!r} stderr {proc.stderr!r}")
+            ex.tests.append({"kind": "prog", "name": tname, "args": args, "stdin": stdin, "fixtures": fixtures, "expect": ("stderr", text)})
         elif mode == "argv0":
             # Re-run is unnecessary: mol sets argv0 itself. Just require a single line.
             if got.count(b"\n") != 1:
@@ -288,20 +298,26 @@ def add_lib_func(ex: Ex, tname: str, main_src: str, expect: bytes) -> None:
         tdp = Path(td)
         work = tdp / "work"
         shutil.copytree(ex.dir, work)
+        for rel, text in ex.tree.items():
+            write(work / rel, text)
         if ex.kind == "LibScript":
             proc = run(["sh", "libft_creator.sh"], work, timeout=20)
             must(proc, "libft_creator")
         else:
             proc = run(["make"], work, timeout=20)
             must(proc, "make libft")
+            # .o files next to their .c files
+            for rel in ex.tree:
+                if rel.endswith(".c") and not (work / rel[:-2]).with_suffix(".o").is_file():
+                    raise SystemExit(f"make did not leave {rel[:-2]}.o next to {rel}")
             # hygiene of the reference makefile
             proc = run(["make", "clean"], work)
             must(proc, "make clean")
-            if any(p.suffix == ".o" for p in work.iterdir()) or not (work / "libft.a").is_file():
+            if any(p.suffix == ".o" for p in work.rglob("*")) or not (work / "libft.a").is_file():
                 raise SystemExit("make clean left a bad tree")
             proc = run(["make", "fclean"], work)
             must(proc, "make fclean")
-            if (work / "libft.a").exists() or any(p.suffix == ".o" for p in work.iterdir()):
+            if (work / "libft.a").exists() or any(p.suffix == ".o" for p in work.rglob("*")):
                 raise SystemExit("make fclean left a bad tree")
             proc = run(["make", "re"], work)
             must(proc, "make re")

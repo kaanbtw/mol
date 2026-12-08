@@ -605,7 +605,7 @@ int main(int argc, char **argv)
 
 
 def build_c07(Ex, add_func):
-    ex = Ex("C07", "ex00", "ft_strdup", "Objects", ["malloc", "free"], ["ft_strdup.c"])
+    ex = Ex("C07", "ex00", "ft_strdup", "Objects", ["malloc"], ["ft_strdup.c"])
     ex.add_sources({"ft_strdup.c": r'''#include <stdlib.h>
 char *ft_strdup(char *src)
 {
@@ -640,7 +640,7 @@ int main(void){
 }
 ''', b"hello\n[]\n")
 
-    ex = Ex("C07", "ex01", "ft_range", "Objects", ["malloc", "free"], ["ft_range.c"])
+    ex = Ex("C07", "ex01", "ft_range", "Objects", ["malloc"], ["ft_range.c"])
     ex.add_sources({"ft_range.c": r'''#include <stdlib.h>
 int *ft_range(int min, int max)
 {
@@ -678,7 +678,7 @@ int main(void){
 }
 ''', b"0 1 2\n-2 -1 0\n1\n1\n")
 
-    ex = Ex("C07", "ex02", "ft_ultimate_range", "Objects", ["malloc", "free"], ["ft_ultimate_range.c"])
+    ex = Ex("C07", "ex02", "ft_ultimate_range", "Objects", ["malloc"], ["ft_ultimate_range.c"])
     ex.add_sources({"ft_ultimate_range.c": r'''#include <stdlib.h>
 int ft_ultimate_range(int **range, int min, int max)
 {
@@ -717,7 +717,7 @@ int main(void){
 }
 ''', b"3 0 1 2\n0 1\n")
 
-    ex = Ex("C07", "ex03", "ft_strjoin", "Objects", ["malloc", "free"], ["ft_strjoin.c"])
+    ex = Ex("C07", "ex03", "ft_strjoin", "Objects", ["malloc"], ["ft_strjoin.c"])
     ex.add_sources({"ft_strjoin.c": r'''#include <stdlib.h>
 static int slen(char *s)
 {
@@ -784,9 +784,9 @@ int main(void){
 }
 ''', b"ab,cd,ef\n[]\nab\n[-]\n")
 
-    ex = Ex("C07", "ex04", "ft_convert_base", "Objects", ["malloc", "free"], ["ft_convert_base.c"])
-    ex.add_sources({"ft_convert_base.c": r'''#include <stdlib.h>
-static int base_len(char *base)
+    ex = Ex("C07", "ex04", "ft_convert_base", "Objects", ["malloc", "free"], ["ft_convert_base.c", "ft_convert_base2.c"])
+    # The subject asks for two files: the base helpers live in ft_convert_base2.c.
+    ex.add_sources({"ft_convert_base2.c": r'''int base_len(char *base)
 {
     int i;
     int j;
@@ -809,7 +809,7 @@ static int base_len(char *base)
         return (0);
     return (i);
 }
-static int digit(char c, char *base, int bl)
+int digit(char c, char *base, int bl)
 {
     int i;
     i = 0;
@@ -821,6 +821,9 @@ static int digit(char c, char *base, int bl)
     }
     return (-1);
 }
+''', "ft_convert_base.c": r'''#include <stdlib.h>
+int base_len(char *base);
+int digit(char c, char *base, int bl);
 static long parse(char *str, char *base, int bl)
 {
     int i;
@@ -1016,7 +1019,7 @@ int main(void){
         fmt(",,a,", ","),
         fmt("  x  y ", " "),
     ])
-    ex = Ex("C07", "ex05", "ft_split", "Objects", ["malloc", "free"], ["ft_split.c"])
+    ex = Ex("C07", "ex05", "ft_split", "Objects", ["malloc"], ["ft_split.c"])
     ex.add_sources({"ft_split.c": split})
     add_func(ex, "sp", split_main, expect_split)
     return split, split_main, expect_split

@@ -17,7 +17,7 @@ use crate::model::*;
 use crate::norm::{self, calls_fn, defines_fn};
 use crate::progress;
 use crate::render::{self, Theme};
-use crate::support::{BTREE_CREATE, CREATE_ELEM, STOCK_HEADER};
+use crate::support::{BTREE_CREATE, CREATE_ELEM, LIBFT_TREE, LIST_HEADER, STOCK_HEADER};
 use crate::util::{self, truncate_bytes};
 
 /// How long the current exercise's spinner stays up on a terminal before its
@@ -402,6 +402,25 @@ fn grade_exercise(
         let _ = fs::write(inc.join("ft_stock_str.h"), STOCK_HEADER);
         includes.push(inc);
     }
+    if ex.kind == Kind::LibMake {
+        // The moulinette fetches only the Makefile and builds its own files.
+        for (rel, text) in LIBFT_TREE {
+            let path = staged.join(rel);
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(e) = fs::write(&path, text) {
+                return fail_compile(ex, &norm, &e.to_string());
+            }
+        }
+    }
+    if ex.module == "C12" && ex.name == "ft_list_reverse" {
+        // The subject compiles this one with the moulinette's ft_list.h.
+        let inc = work.join("include");
+        let _ = fs::create_dir_all(&inc);
+        let _ = fs::write(inc.join("ft_list.h"), LIST_HEADER);
+        includes.push(inc);
+    }
     includes.push(staged.clone());
 
     let timeout = Duration::from_millis(ex.timeout_ms.max(500));
@@ -472,6 +491,14 @@ fn grade_exercise(
                     ));
                 }
             }
+            if ex.kind == Kind::Make && ex.module == "C10" {
+                // C10 requires the all, clean and fclean rules (not re).
+                tests.extend(make_hygiene(&staged, ex.artifact, timeout, false));
+            }
+            if ex.kind == Kind::Make {
+                tests.push(makefile_sources(&norm));
+                tests.push(relink_step(&staged, ex.artifact, timeout));
+            }
         }
         Kind::LibScript | Kind::LibMake => {
             let lib = staged.join(ex.artifact);
@@ -503,7 +530,10 @@ fn grade_exercise(
                 }
             }
             if ex.kind == Kind::LibMake {
-                tests.extend(make_hygiene(&staged, ex.artifact, timeout));
+                tests.push(objects_beside_sources(&staged));
+                tests.extend(make_hygiene(&staged, ex.artifact, timeout, true));
+                tests.push(makefile_sources(&norm));
+                tests.push(relink_step(&staged, ex.artifact, timeout));
             }
         }
         Kind::Header | Kind::Objects => {
@@ -784,7 +814,10 @@ fn which(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn make_hygiene(dir: &Path, artifact: &str, timeout: Duration) -> Vec<TestReport> {
+/// `clean`, `fclean`, then `re` (or plain `make` where the subject does not
+/// ask for `re`). The last step rebuilds the artifact, so later passes that
+/// run it again still find it.
+fn make_hygiene(dir: &Path, artifact: &str, timeout: Duration, with_re: bool) -> Vec<TestReport> {
     let mut v = Vec::new();
     v.push(make_step(dir, &["clean"], timeout, "make clean", |d| {
         !has_ext(d, "o") && d.join(artifact).is_file()
@@ -792,7 +825,12 @@ fn make_hygiene(dir: &Path, artifact: &str, timeout: Duration) -> Vec<TestReport
     v.push(make_step(dir, &["fclean"], timeout, "make fclean", |d| {
         !d.join(artifact).is_file() && !has_ext(d, "o")
     }));
-    v.push(make_step(dir, &["re"], timeout, "make re", |d| {
+    let (args, name): (&[&str], &str) = if with_re {
+        (&["re"], "make re")
+    } else {
+        (&[], "make")
+    };
+    v.push(make_step(dir, args, timeout, name, |d| {
         d.join(artifact).is_file()
     }));
     v
@@ -830,12 +868,126 @@ fn make_step<F: Fn(&Path) -> bool>(
     }
 }
 
+/// Any file with this extension in `dir` or below (`.o` files sit next to
+/// their sources, e.g. in `srcs/`).
+/// The Norm: "If the makefile relinks when not necessary, the project will be
+/// considered non-functional." A second `make` must leave the artifact alone
+/// and run no compiler, archiver or linker.
+fn relink_step(dir: &Path, artifact: &str, timeout: Duration) -> TestReport {
+    let name = "make (relink)";
+    let path = dir.join(artifact);
+    let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(before) = mtime(&path) else {
+        return TestReport {
+            name: name.into(),
+            status: Status::Fail,
+            detail: format!("missing {artifact} before the second make"),
+        };
+    };
+    let out = match run_simple("make", &[], dir, timeout) {
+        Err(e) => {
+            return TestReport {
+                name: name.into(),
+                status: Status::Fail,
+                detail: e,
+            }
+        }
+        Ok(out) => out,
+    };
+    if !matches!(out.kind, ExitKind::Code(0)) {
+        return TestReport {
+            name: name.into(),
+            status: Status::Fail,
+            detail: truncate_bytes(&out.stderr, 400),
+        };
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let build_line = stdout.lines().find(|l| {
+        let first = l.split_whitespace().next().unwrap_or("");
+        let tool = first.rsplit('/').next().unwrap_or(first);
+        matches!(tool, "cc" | "gcc" | "clang" | "ar" | "ranlib" | "ld")
+    });
+    let touched = mtime(&path) != Some(before);
+    match (touched, build_line) {
+        (false, None) => TestReport {
+            name: name.into(),
+            status: Status::Pass,
+            detail: String::new(),
+        },
+        (_, Some(line)) => TestReport {
+            name: name.into(),
+            status: Status::Fail,
+            detail: format!("a second make rebuilt it: {}", line.trim()),
+        },
+        (true, None) => TestReport {
+            name: name.into(),
+            status: Status::Fail,
+            detail: format!("a second make rewrote {artifact}"),
+        },
+    }
+}
+
+/// The Norm: every source is named in the Makefile, no `*.c` or `$(wildcard)`.
+fn makefile_sources(norm: &norm::Norm) -> TestReport {
+    TestReport {
+        name: "makefile sources".into(),
+        status: if norm.makefile_wildcards.is_empty() {
+            Status::Pass
+        } else {
+            Status::Fail
+        },
+        detail: if norm.makefile_wildcards.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "sources must be named, not matched:\n{}",
+                norm.makefile_wildcards.join("\n")
+            )
+        },
+    }
+}
+
 fn has_ext(dir: &Path, ext: &str) -> bool {
     let Ok(rd) = fs::read_dir(dir) else {
         return false;
     };
-    rd.flatten()
-        .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some(ext))
+    rd.flatten().any(|e| {
+        let path = e.path();
+        if path.is_dir() {
+            has_ext(&path, ext)
+        } else {
+            path.extension().and_then(|s| s.to_str()) == Some(ext)
+        }
+    })
+}
+
+/// C09 ex01: each object must be built next to its source.
+fn objects_beside_sources(dir: &Path) -> TestReport {
+    let missing: Vec<&str> = LIBFT_TREE
+        .iter()
+        .filter_map(|(rel, _)| rel.strip_suffix(".c"))
+        .filter(|stem| !dir.join(format!("{stem}.o")).is_file())
+        .collect();
+    TestReport {
+        name: "objects".into(),
+        status: if missing.is_empty() {
+            Status::Pass
+        } else {
+            Status::Fail
+        },
+        detail: if missing.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "the .o files must be next to their .c files; missing {}",
+                missing
+                    .iter()
+                    .map(|s| format!("{s}.o"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        },
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -966,6 +1118,7 @@ fn run_prog_case(
     let arg_s: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
     let expected = match expect {
         Expect::Text(t) => t.as_bytes().to_vec(),
+        Expect::Stderr(_) => Vec::new(),
         Expect::Argv0 => {
             let mut v = b"mol-student\n".to_vec();
             v.clear();
@@ -1016,6 +1169,24 @@ fn run_prog_case(
     };
     let must_zero = false;
     let mut report = judge(name, &out, &expected, must_zero, asan);
+    if let Expect::Stderr(want) = expect {
+        // stdout was already required to be empty; the message itself must be on stderr.
+        if report.status == Status::Pass && out.stderr != want.as_bytes() {
+            report.status = Status::Fail;
+            report.detail = format!(
+                "expected on stderr ({} bytes): {}\ngot on stderr ({} bytes): {}",
+                want.len(),
+                truncate_bytes(want.as_bytes(), 240),
+                out.stderr.len(),
+                truncate_bytes(&out.stderr, 240),
+            );
+        } else if report.status == Status::Fail && out.stdout == want.as_bytes() {
+            report.detail = format!(
+                "the message must go to stderr, not stdout: {}",
+                truncate_bytes(want.as_bytes(), 240)
+            );
+        }
+    }
     if report.status != Status::Pass {
         if !report.detail.ends_with('\n') {
             report.detail.push('\n');
@@ -1187,6 +1358,11 @@ fn rerun_asan(
     work: &Path,
     timeout: Duration,
 ) -> Result<Vec<TestReport>, String> {
+    if ex.kind == Kind::LibMake {
+        // C09 ex01: the turn-in is only a Makefile and the sources are the
+        // moulinette's own, so there is no student C code to sanitise.
+        return Ok(Vec::new());
+    }
     progress::add_leak_total(func_cases(ex));
     let mut tests = Vec::new();
     match ex.kind {

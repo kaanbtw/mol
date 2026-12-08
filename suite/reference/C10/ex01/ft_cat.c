@@ -1,5 +1,29 @@
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <string.h>
+#include <libgen.h>
+
+static void put_err(char *s)
+{
+    int n;
+    n = 0;
+    while (s[n])
+        n++;
+    write(2, s, n);
+}
+static void report(char *prog, char *file)
+{
+    char *msg;
+    msg = strerror(errno);
+    put_err(basename(prog));
+    put_err(": ");
+    put_err(file);
+    put_err(": ");
+    put_err(msg);
+    put_err("\n");
+}
+
 static void dump(int fd)
 {
     char buf[4096];
@@ -25,6 +49,8 @@ int main(int argc, char **argv)
             dump(fd);
             close(fd);
         }
+        else
+            report(argv[0], argv[i]);
         i++;
     }
     return (0);

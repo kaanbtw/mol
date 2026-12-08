@@ -1,5 +1,30 @@
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <string.h>
+#include <libgen.h>
+
+static void put_err(char *s)
+{
+    int n;
+    n = 0;
+    while (s[n])
+        n++;
+    write(2, s, n);
+}
+static void report(char *prog, char *file)
+{
+    char *msg;
+    msg = strerror(errno);
+    put_err(basename(prog));
+    put_err(": ");
+    put_err(file);
+    put_err(": ");
+    put_err(msg);
+    put_err("\n");
+}
+#include <unistd.h>
+#include <fcntl.h>
 #include <stdlib.h>
 static int read_all(int fd, unsigned char **out, unsigned int *len)
 {
@@ -130,6 +155,8 @@ int main(int argc, char **argv)
         }
         if (fd >= 0)
             close(fd);
+        else
+            report(argv[0], argv[i + 3]);
         i++;
     }
     return (0);

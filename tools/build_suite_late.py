@@ -66,6 +66,11 @@ def emit(exercises, root: Path) -> None:
                     exp_path.parent.mkdir(parents=True, exist_ok=True)
                     exp_path.write_bytes(payload)
                     expect = f'Expect::Text(include_str!("../{rel_from_src(exp_path)}"))'
+                elif key == "stderr":
+                    exp_path = root / "suite" / "expected" / ex.module / ex.eid / f"{test['name']}.txt"
+                    exp_path.parent.mkdir(parents=True, exist_ok=True)
+                    exp_path.write_bytes(payload)
+                    expect = f'Expect::Stderr(include_str!("../{rel_from_src(exp_path)}"))'
                 elif key == "argv0":
                     expect = "Expect::Argv0"
                 elif key == "lines":

@@ -1,5 +1,30 @@
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <string.h>
+#include <libgen.h>
+
+static void put_err(char *s)
+{
+    int n;
+    n = 0;
+    while (s[n])
+        n++;
+    write(2, s, n);
+}
+static void report(char *prog, char *file)
+{
+    char *msg;
+    msg = strerror(errno);
+    put_err(basename(prog));
+    put_err(": ");
+    put_err(file);
+    put_err(": ");
+    put_err(msg);
+    put_err("\n");
+}
+#include <unistd.h>
+#include <fcntl.h>
 #include <stdlib.h>
 static int grow(unsigned char **buf, unsigned int *len, unsigned int *cap, char *tmp, unsigned int add)
 {
@@ -205,6 +230,8 @@ int main(int argc, char **argv)
                 read_fd(fd, &buf, &len, &cap);
                 close(fd);
             }
+            else
+                report(argv[0], argv[i]);
             i++;
         }
     }

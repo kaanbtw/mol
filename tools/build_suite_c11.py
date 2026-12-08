@@ -98,17 +98,30 @@ void ft_putstr(char *str)
 ''',
 }
 
+LIBFT_H = r'''#ifndef FT_H
+# define FT_H
+void ft_putchar(char c);
+void ft_swap(int *a, int *b);
+void ft_putstr(char *str);
+int ft_strlen(char *str);
+int ft_strcmp(char *s1, char *s2);
+#endif
+'''
+
 LIB_SCRIPT = r'''#!/bin/sh
 cc -Wall -Wextra -Werror -std=gnu17 -c ft_putchar.c ft_swap.c ft_putstr.c ft_strlen.c ft_strcmp.c
 ar rc libft.a ft_putchar.o ft_swap.o ft_putstr.o ft_strlen.o ft_strcmp.o
 ranlib libft.a
 '''
 
+# C09 ex01: sources come from srcs/, headers from includes/, the .o files stay
+# next to their .c files and libft.a is made at the root of the exercise.
 LIB_MAKE = r'''NAME = libft.a
-SRC = ft_putchar.c ft_swap.c ft_putstr.c ft_strlen.c ft_strcmp.c
+SRC = srcs/ft_putchar.c srcs/ft_swap.c srcs/ft_putstr.c srcs/ft_strlen.c srcs/ft_strcmp.c
 OBJ = $(SRC:.c=.o)
 CC = cc
-CFLAGS = -Wall -Wextra -Werror -std=gnu17
+CFLAGS = -Wall -Wextra -Werror
+INC = includes
 
 all: $(NAME)
 
@@ -117,7 +130,7 @@ $(NAME): $(OBJ)
 	ranlib $(NAME)
 
 %.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -I $(INC) -c $< -o $@
 
 clean:
 	rm -f $(OBJ)
@@ -162,11 +175,11 @@ int main(void){
 }
 ''', b"AB 2 0 3\n")
 
-    files = ["Makefile", "ft_putchar.c", "ft_swap.c", "ft_putstr.c", "ft_strlen.c", "ft_strcmp.c"]
-    ex = Ex("C09", "ex01", "libft", "LibMake", ["write"], files, artifact="libft.a")
-    src = dict(LIB_C)
-    src["Makefile"] = LIB_MAKE
-    ex.add_sources(src)
+    # Only the Makefile is turned in; the moulinette brings srcs/ and includes/.
+    ex = Ex("C09", "ex01", "libft", "LibMake", ["write"], ["Makefile"], artifact="libft.a")
+    ex.add_sources({"Makefile": LIB_MAKE})
+    ex.tree = {f"srcs/{name}": text for name, text in LIB_C.items()}
+    ex.tree["includes/ft.h"] = LIBFT_H
     add_lib(ex, "use", r'''#include <stdio.h>
 int ft_strlen(char *s);
 int ft_strcmp(char *a, char *b);
@@ -176,22 +189,110 @@ int main(void){
 }
 ''', b"0 1\n")
 
-    ex = Ex("C09", "ex02", "ft_split", "Objects", ["malloc", "free"], ["ft_split.c"])
+    ex = Ex("C09", "ex02", "ft_split", "Objects", ["malloc"], ["ft_split.c"])
     ex.add_sources({"ft_split.c": split})
     add_func(ex, "sp", split_main, expect_split)
 
 
-def build_c10(Ex, add_prog):
-    ex = Ex("C10", "ex00", "ft_display_file", "Program", ["open", "close", "read", "write"], ["ft_display_file.c"])
-    ex.add_sources({"ft_display_file.c": r'''#include <unistd.h>
+def c10_makefile(binary: str, source: str) -> str:
+    """C10 programs are built by the student's Makefile (rules all, clean, fclean)."""
+    return f'''NAME = {binary}
+SRCS = {source}
+OBJS = $(SRCS:.c=.o)
+CC = cc
+CFLAGS = -Wall -Wextra -Werror
+
+all: $(NAME)
+
+$(NAME): $(OBJS)
+\t$(CC) $(CFLAGS) -o $(NAME) $(OBJS)
+
+clean:
+\trm -f $(OBJS)
+
+fclean: clean
+\trm -f $(NAME)
+
+re: fclean all
+
+.PHONY: all clean fclean re
+'''
+
+
+def c10_ex(Ex, eid: str, binary: str, allow: list[str], source: str):
+    files = ["Makefile", binary + ".c"]
+    ex = Ex("C10", eid, binary, "Make", allow, files, artifact=binary)
+    ex.add_sources({"Makefile": c10_makefile(binary, binary + ".c"), binary + ".c": source})
+    return ex
+
+
+C10_INC = r'''#include <unistd.h>
 #include <fcntl.h>
-static void say(char *s)
+#include <errno.h>
+#include <string.h>
+#include <libgen.h>
+'''
+
+
+def _patch_once(src: str, old: str, new: str) -> str:
+    if src.count(old) != 1:
+        raise SystemExit(f"C10 reference patch did not match exactly once: {old!r}")
+    return src.replace(old, new)
+
+
+def tail_reports(src: str) -> str:
+    """The tail reference also reports a file it cannot open."""
+    return _patch_once(
+        src,
+        "        if (fd >= 0)\n            close(fd);\n",
+        "        if (fd >= 0)\n            close(fd);\n        else\n            report(argv[0], argv[i + 3]);\n",
+    )
+
+
+def hex_reports(src: str) -> str:
+    """The hexdump reference also reports a file it cannot open."""
+    src = C10_INC + C10_ERR + src
+    return _patch_once(
+        src,
+        "                close(fd);\n            }\n            i++;\n",
+        "                close(fd);\n            }\n            else\n                report(argv[0], argv[i]);\n            i++;\n",
+    )
+
+
+# Error report shared by the C10 references: "<prog>: <file>: <strerror>" on stderr.
+C10_ERR = r'''
+static void put_err(char *s)
 {
     int n;
     n = 0;
     while (s[n])
         n++;
-    write(1, s, n);
+    write(2, s, n);
+}
+static void report(char *prog, char *file)
+{
+    char *msg;
+    msg = strerror(errno);
+    put_err(basename(prog));
+    put_err(": ");
+    put_err(file);
+    put_err(": ");
+    put_err(msg);
+    put_err("\n");
+}
+'''
+
+
+def build_c10(Ex, add_prog):
+    ex = c10_ex(Ex, "ex00", "ft_display_file", ["close", "open", "read", "write"], r'''#include <unistd.h>
+#include <fcntl.h>
+static void say(int fd, char *s)
+{
+    int n;
+    n = 0;
+    while (s[n])
+        n++;
+    write(fd, s, n);
 }
 int main(int argc, char **argv)
 {
@@ -200,18 +301,18 @@ int main(int argc, char **argv)
     ssize_t n;
     if (argc < 2)
     {
-        say("File name missing.\n");
+        say(2, "File name missing.\n");
         return (0);
     }
     if (argc > 2)
     {
-        say("Too many arguments.\n");
+        say(2, "Too many arguments.\n");
         return (0);
     }
     fd = open(argv[1], O_RDONLY);
     if (fd < 0)
     {
-        say("Cannot read file.\n");
+        say(2, "Cannot read file.\n");
         return (0);
     }
     while ((n = read(fd, buf, sizeof(buf))) > 0)
@@ -219,16 +320,15 @@ int main(int argc, char **argv)
     close(fd);
     return (0);
 }
-'''})
-    add_prog(ex, "miss", [], b"", [], "text", b"File name missing.\n")
-    add_prog(ex, "many", ["a", "b"], b"", [("a", b"hi")], "text", b"Too many arguments.\n")
-    add_prog(ex, "bad", ["no-such"], b"", [], "text", b"Cannot read file.\n")
+''')
+    # The subject: error messages go to their designated output (stderr).
+    add_prog(ex, "miss", [], b"", [], "stderr", b"File name missing.\n")
+    add_prog(ex, "many", ["a", "b"], b"", [("a", b"hi")], "stderr", b"Too many arguments.\n")
+    add_prog(ex, "bad", ["no-such"], b"", [], "stderr", b"Cannot read file.\n")
     add_prog(ex, "ok", ["note"], b"", [("note", b"hello\n")], "text", b"hello\n")
     add_prog(ex, "bin", ["note"], b"", [("note", b"a\0b")], "text", b"a\0b")
 
-    ex = Ex("C10", "ex01", "ft_cat", "Program", ["open", "close", "read", "write"], ["ft_cat.c"])
-    ex.add_sources({"ft_cat.c": r'''#include <unistd.h>
-#include <fcntl.h>
+    ex = c10_ex(Ex, "ex01", "ft_cat", ["close", "open", "read", "write", "strerror", "basename"], C10_INC + C10_ERR + r'''
 static void dump(int fd)
 {
     char buf[4096];
@@ -254,27 +354,30 @@ int main(int argc, char **argv)
             dump(fd);
             close(fd);
         }
+        else
+            report(argv[0], argv[i]);
         i++;
     }
     return (0);
 }
-'''})
+''')
     add_prog(ex, "stdin", [], b"hello\n", [], "system", tool="cat")
     add_prog(ex, "files", ["a", "b"], b"", [("a", b"hi"), ("b", b"!\n")], "system", tool="cat")
     add_prog(ex, "empty", ["e"], b"", [("e", b"")], "system", tool="cat")
+    # A missing file is reported and the next files are still printed.
+    add_prog(ex, "missing", ["a", "nope", "b"], b"", [("a", b"hi\n"), ("b", b"yo\n")], "system", tool="cat")
 
-    ex = Ex("C10", "ex02", "ft_tail", "Program", ["open", "close", "read", "write", "lseek", "malloc", "free"], ["ft_tail.c"])
-    ex.add_sources({"ft_tail.c": TAIL_C})
+    # The subject: only -c, and no '+' or '-' sign to handle.
+    ex = c10_ex(Ex, "ex02", "ft_tail", ["close", "open", "read", "write", "malloc", "free", "strerror", "basename"], C10_INC + C10_ERR + tail_reports(TAIL_C))
     add_prog(ex, "last", ["-c", "3", "a"], b"", [("a", b"hello\n")], "system", tool="tail")
-    add_prog(ex, "plus", ["-c", "+2", "a"], b"", [("a", b"hello\n")], "system", tool="tail")
     add_prog(ex, "zero", ["-c", "0", "a", "b"], b"", [("a", b"hello\n"), ("b", b"xyz")], "system", tool="tail")
     add_prog(ex, "big", ["-c", "100", "a"], b"", [("a", b"hello\n")], "system", tool="tail")
     add_prog(ex, "multi", ["-c", "2", "a", "b"], b"", [("a", b"hello\n"), ("b", b"xyz")], "system", tool="tail")
-    add_prog(ex, "empty", ["-c", "+1", "a", "e", "b"], b"", [("a", b"hello\n"), ("e", b""), ("b", b"xyz")], "system", tool="tail")
+    add_prog(ex, "empty", ["-c", "3", "a", "e", "b"], b"", [("a", b"hello\n"), ("e", b""), ("b", b"xyz")], "system", tool="tail")
+    add_prog(ex, "missing", ["-c", "3", "a", "nope", "b"], b"", [("a", b"hello\n"), ("b", b"xyz")], "system", tool="tail")
     add_prog(ex, "stdin", ["-c", "4"], b"abcdef", [], "system", tool="tail")
 
-    ex = Ex("C10", "ex03", "ft_hexdump", "Program", ["open", "close", "read", "write", "malloc", "free"], ["ft_hexdump.c"])
-    ex.add_sources({"ft_hexdump.c": HEX_C})
+    ex = c10_ex(Ex, "ex03", "ft_hexdump", ["close", "open", "read", "write", "malloc", "free", "strerror", "basename"], hex_reports(HEX_C))
     blob = bytes(range(32)) + b"\n"
     rep = b"0123456789abcdef" * 3 + b"short"
     add_prog(ex, "text", ["-C", "a"], b"", [("a", b"hello\n")], "system", tool="hexdump")
@@ -282,6 +385,7 @@ int main(int argc, char **argv)
     add_prog(ex, "bin", ["-C", "b"], b"", [("b", blob)], "system", tool="hexdump")
     add_prog(ex, "multi", ["-C", "a", "c"], b"", [("a", b"hello\n"), ("c", b"xyz")], "system", tool="hexdump")
     add_prog(ex, "star", ["-C", "r"], b"", [("r", rep)], "system", tool="hexdump")
+    add_prog(ex, "missing", ["-C", "a", "nope", "c"], b"", [("a", b"hello\n"), ("c", b"xyz")], "system", tool="hexdump")
     add_prog(ex, "stdin", ["-C"], b"hi", [], "system", tool="hexdump")
 
 
@@ -663,7 +767,7 @@ int main(void){
 }
 ''', b"1 -2 3 \nend\n")
 
-    ex = Ex("C11", "ex01", "ft_map", "Objects", ["malloc", "free"], ["ft_map.c"])
+    ex = Ex("C11", "ex01", "ft_map", "Objects", ["malloc"], ["ft_map.c"])
     ex.add_sources({"ft_map.c": r'''#include <stdlib.h>
 int *ft_map(int *tab, int length, int (*f)(int))
 {
@@ -979,13 +1083,18 @@ int main(void){
 
 
 def build_c12(Ex, add_func):
-    def add(eid, name, allow, src, main, expect, support=None):
-        files = ["ft_list.h", name + ".c"]
+    def add(eid, name, allow, src, main, expect, support=None, own_header=True):
+        # ex08 is compiled with the moulinette's ft_list.h: only the .c is turned in.
+        files = (["ft_list.h"] if own_header else []) + [name + ".c"]
         ex = Ex("C12", eid, name, "Objects", allow, files)
-        ex.add_sources({"ft_list.h": LIST_H, name + ".c": src})
+        if own_header:
+            ex.add_sources({"ft_list.h": LIST_H, name + ".c": src})
+        else:
+            ex.provided = {"ft_list.h": LIST_H}
+            ex.add_sources({name + ".c": src})
         add_func(ex, "t", main, expect, support=support)
 
-    add("ex00", "ft_create_elem", ["malloc", "free"], r'''#include "ft_list.h"
+    add("ex00", "ft_create_elem", ["malloc"], r'''#include "ft_list.h"
 #include <stdlib.h>
 t_list *ft_create_elem(void *data)
 {
@@ -1226,7 +1335,7 @@ int main(void){
     free(h->next->next); free(h->next); free(h);
     return 0;
 }
-''', b"c b a\n")
+''', b"c b a\n", own_header=False)
 
     add("ex09", "ft_list_foreach", [], r'''#include "ft_list.h"
 void ft_list_foreach(t_list *begin_list, void (*f)(void *))
@@ -1570,7 +1679,7 @@ def build_c13(Ex, add_func):
         ex.add_sources({"ft_btree.h": BTREE_H, name + ".c": src})
         add_func(ex, "t", main, expect, support=support)
 
-    add("ex00", "btree_create_node", ["malloc", "free"], r'''#include "ft_btree.h"
+    add("ex00", "btree_create_node", ["malloc"], r'''#include "ft_btree.h"
 #include <stdlib.h>
 t_btree *btree_create_node(void *item)
 {
