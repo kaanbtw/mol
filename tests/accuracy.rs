@@ -420,7 +420,7 @@ fn cli_version_lang_cache_and_detect() {
     let version = Command::new(bin).arg("version").output().unwrap();
     assert!(version.status.success());
     let text = String::from_utf8_lossy(&version.stdout);
-    assert!(text.contains("mol 1.0.8"), "{text}");
+    assert!(text.contains("mol 1.0.9"), "{text}");
     for flag in ["--version", "-V"] {
         let out = Command::new(bin).arg(flag).output().unwrap();
         assert!(out.status.success());
