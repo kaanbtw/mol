@@ -1,6 +1,6 @@
 [package]
 name = "mol"
-version = "1.0.7"
+version = "1.0.8"
 edition = "2021"
 description = "Fast local grader for the 42 C Piscine"
 license = "MIT"
