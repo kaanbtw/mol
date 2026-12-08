@@ -1,0 +1,12 @@
+# Every text file is LF in the checkout, whatever core.autocrlf says.
+# A CRLF checkout (Windows, autocrlf=true) turned every expected output into
+# "...\r\n" and graded correct solutions as wrong.
+* text=auto eol=lf
+
+# Test data is compared byte for byte: never convert it.
+suite/blobs/** -text
+suite/expected/** -text
+suite/reference/** -text
+
+# Shell scripts break with CRLF ("bad interpreter", "file.c\r not found").
+*.sh text eol=lf

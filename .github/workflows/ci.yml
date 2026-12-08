@@ -12,6 +12,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: no CRLF in the repository
+        run: |
+          # The test data is compared byte for byte; a committed CRLF fails
+          # every correct solution. build.rs guards local checkouts.
+          if git ls-files --eol | grep '^i/crlf'; then
+            echo "files above were committed with CRLF line endings" >&2
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - name: compiler and sanitizers
         run: |

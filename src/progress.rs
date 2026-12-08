@@ -45,6 +45,8 @@ static LEAK_TOOL: AtomicUsize = AtomicUsize::new(0);
 static MODULE: Mutex<String> = Mutex::new(String::new());
 static BOARD: Mutex<Vec<Row>> = Mutex::new(Vec::new());
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+/// Terminal width the live frame was last drawn at.
+static COLS: AtomicUsize = AtomicUsize::new(0);
 static STREAMED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
@@ -724,14 +726,29 @@ fn window(lines: &[String], cols: usize, budget: usize) -> Vec<String> {
     out
 }
 
+/// Clip a line to `cols - 1` terminal cells, so every live line fills exactly
+/// one row and never reaches the last column. Tabs are expanded and other
+/// control characters dropped first (see `sanitize`).
 fn clip_visible(text: &str, cols: usize) -> String {
     let limit = cols.saturating_sub(1).max(1);
+    let clean = sanitize(text);
+    if visual_width(&clean) <= limit {
+        return clean;
+    }
+    // The ellipsis goes inside the limit, so a clipped line is still at most
+    // `cols - 1` wide. A line that reached the last column wraps at once on
+    // some terminals, and the frame then grew by a row on every redraw.
+    let keep = limit - 1;
     let mut out = String::new();
     let mut vis = 0usize;
-    let mut chars = text.chars();
+    let mut chars = clean.chars();
     while let Some(c) = chars.next() {
         if c == '\u{1b}' {
+            // `sanitize` left only CSI sequences: ESC '[' params final.
             out.push(c);
+            if let Some(open) = chars.next() {
+                out.push(open);
+            }
             for d in chars.by_ref() {
                 out.push(d);
                 if ('@'..='~').contains(&d) {
@@ -740,15 +757,87 @@ fn clip_visible(text: &str, cols: usize) -> String {
             }
             continue;
         }
-        if vis >= limit {
-            out.push('…');
-            out.push_str("\x1b[0m");
+        let w = char_width(c);
+        if vis + w > keep {
             break;
         }
         out.push(c);
-        vis += 1;
+        vis += w;
+    }
+    out.push('…');
+    out.push_str("\x1b[0m");
+    out
+}
+
+/// Make a line safe to measure: expand tabs to spaces, keep CSI color
+/// sequences, drop every other control character. Compiler output in the
+/// details carries real tabs (42 code is tab-indented) and `\r`. A tab was
+/// counted as one cell but drawn as up to eight, the line wrapped, the frame
+/// took more rows than `LIVE` recorded, the cursor-up fell short, and every
+/// redraw was printed below the previous one.
+fn sanitize(text: &str) -> String {
+    const TAB: usize = 8;
+    let mut out = String::with_capacity(text.len());
+    let mut vis = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                out.push(c);
+                out.push('[');
+                chars.next();
+                for d in chars.by_ref() {
+                    out.push(d);
+                    if ('@'..='~').contains(&d) {
+                        break;
+                    }
+                }
+            } else {
+                chars.next();
+            }
+            continue;
+        }
+        if c == '\t' {
+            let spaces = TAB - vis % TAB;
+            out.extend(std::iter::repeat(' ').take(spaces));
+            vis += spaces;
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        out.push(c);
+        vis += char_width(c);
     }
     out
+}
+
+/// Terminal cells a character takes: 0 for combining marks and zero-width
+/// characters, 2 for East Asian wide characters and emoji, 1 otherwise.
+/// A small table, not full Unicode: enough that a wide character in a name
+/// or an output cannot wrap a live line behind the row count.
+fn char_width(c: char) -> usize {
+    let u = c as u32;
+    match u {
+        0x0300..=0x036F | 0x200B..=0x200F | 0x2060..=0x2064 | 0xFE00..=0xFE0F | 0xFEFF => 0,
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F
+        | 0x1F680..=0x1F6FF
+        | 0x1F900..=0x1F9FF
+        | 0x1FA70..=0x1FAFF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
 }
 
 fn paint_board_locked(parts: &(Vec<String>, Vec<String>)) {
@@ -763,7 +852,8 @@ fn paint_board_locked(parts: &(Vec<String>, Vec<String>)) {
         // The single-line status spinner may still be on this row.
         erase_shown();
     }
-    let (buf, occupied) = repaint(prev, &lines, cols);
+    let last = COLS.swap(cols, Ordering::Relaxed);
+    let (buf, occupied) = frame_bytes(prev, last, &lines, cols);
     raw_write(&buf);
     LIVE.store(occupied, Ordering::Relaxed);
     SHOWN.store(false, Ordering::Relaxed);
@@ -776,8 +866,39 @@ fn erase_live_locked() {
         erase_shown();
         return;
     }
-    raw_write(&erase_board(n));
+    let last = COLS.swap(0, Ordering::Relaxed);
+    if shrunk(last, term_cells().0) {
+        // The frame was rewrapped by the resize: its row count is unknown.
+        raw_write(b"\r\x1b[H\x1b[J\x1b[?25h");
+    } else {
+        raw_write(&erase_board(n));
+    }
     LIVE.store(0, Ordering::Relaxed);
+}
+
+/// The terminal got narrower since the last frame. Terminals rewrap the rows
+/// already on screen, so the previous frame now covers more rows than `LIVE`
+/// says, and a cursor-up of `LIVE` rows would leave its top part behind.
+fn shrunk(last_cols: usize, cols: usize) -> bool {
+    last_cols > 0 && cols < last_cols
+}
+
+/// Bytes for one frame, given the width the previous frame was drawn at.
+/// After a shrink the screen is cleared and the frame drawn from the top,
+/// the only position still known.
+fn frame_bytes(
+    prev_rows: usize,
+    last_cols: usize,
+    lines: &[String],
+    cols: usize,
+) -> (Vec<u8>, usize) {
+    if prev_rows > 0 && shrunk(last_cols, cols) {
+        let mut buf = b"\r\x1b[H\x1b[J".to_vec();
+        let (rest, occupied) = repaint(0, lines, cols);
+        buf.extend(rest);
+        return (buf, occupied);
+    }
+    repaint(prev_rows, lines, cols)
 }
 
 /// Bytes for one live frame.
@@ -846,7 +967,7 @@ fn visual_width(text: &str) -> usize {
             }
             continue;
         }
-        n += 1;
+        n += char_width(c);
     }
     n
 }
@@ -929,6 +1050,7 @@ fn reset_state() {
     SHOWN.store(false, Ordering::Relaxed);
     WIDTH.store(0, Ordering::Relaxed);
     LIVE.store(0, Ordering::Relaxed);
+    COLS.store(0, Ordering::Relaxed);
     STREAMED.store(false, Ordering::Relaxed);
     if let Ok(mut slot) = MODULE.lock() {
         slot.clear();
@@ -1140,6 +1262,133 @@ mod tests {
         assert!(long.len() < 40, "{long}");
     }
 
+    #[test]
+    fn tabs_and_carriage_returns_in_details_stay_on_one_row() {
+        let detail = "main.c:3:5: error\r\n\t\t\tint\tx = ft_strlen(\"a\");\t\t\t\t\t\t// x";
+        let lines: Vec<String> = detail.split('\n').map(str::to_string).collect();
+        for line in &lines {
+            let clipped = clip_visible(line, 40);
+            assert!(
+                !clipped.contains('\t') && !clipped.contains('\r'),
+                "{clipped:?}"
+            );
+            assert!(visual_width(&clipped) < 40, "{clipped:?}");
+            assert_eq!(row_span(&clipped, 40), 1);
+        }
+        assert_eq!(clip_visible("a\tb", 40), "a       b");
+        let (first, rows) = repaint(0, &lines, 40);
+        let mut stream = first;
+        for _ in 0..5 {
+            let (again, n) = repaint(rows, &lines, 40);
+            assert_eq!(n, rows);
+            stream.extend(again);
+        }
+        let text = screen_text(&emulate(&stream, 40, 24));
+        assert_eq!(text.matches("error").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_clipped_line_never_reaches_the_last_column() {
+        for cols in [10, 20, 80] {
+            let clipped = clip_visible(&"x".repeat(200), cols);
+            assert_eq!(visual_width(&clipped), cols - 1, "{clipped:?}");
+            let colored = clip_visible(&format!("\x1b[31m{}\x1b[0m", "y".repeat(200)), cols);
+            assert_eq!(visual_width(&colored), cols - 1, "{colored:?}");
+        }
+        // Colors do not count as visible cells.
+        assert_eq!(clip_visible("\x1b[1mabc\x1b[0m", 10), "\x1b[1mabc\x1b[0m");
+    }
+
+    #[test]
+    fn wide_characters_count_two_cells() {
+        assert_eq!(visual_width("漢字"), 4);
+        assert_eq!(visual_width("ok 🚀"), 5);
+        assert_eq!(visual_width("e\u{301}"), 1);
+        let clipped = clip_visible(&"漢".repeat(50), 21);
+        assert!(visual_width(&clipped) < 21, "{clipped:?}");
+        assert_eq!(row_span(&clipped, 21), 1);
+        // Tab stops after a wide character.
+        assert_eq!(sanitize("漢\tx"), "漢      x");
+        let lines = vec!["漢".repeat(40), "名前".repeat(30)];
+        let (first, rows) = repaint(0, &lines, 30);
+        assert_eq!(rows, 2);
+        let mut stream = first;
+        for _ in 0..4 {
+            stream.extend(repaint(rows, &lines, 30).0);
+        }
+        let screen = emulate(&stream, 30, 10);
+        assert_eq!(screen.scrollback, 0, "{}", screen_text(&screen));
+        assert_eq!(
+            screen_text(&screen)
+                .lines()
+                .filter(|l| !l.is_empty())
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_narrower_terminal_clears_and_redraws_from_the_top() {
+        let lines: Vec<String> = (0..4)
+            .map(|i| format!("row {i} {}", "z".repeat(40)))
+            .collect();
+        let (first, rows) = frame_bytes(0, 0, &lines, 80);
+        assert!(!first.windows(3).any(|w| w == b"\x1b[H"));
+        let (same, _) = frame_bytes(rows, 80, &lines, 80);
+        assert!(same.windows(4).any(|w| w == b"\x1b[4A"));
+        let (wider, _) = frame_bytes(rows, 60, &lines, 80);
+        assert!(!wider.windows(3).any(|w| w == b"\x1b[H"));
+        let (narrow, n) = frame_bytes(rows, 80, &lines, 30);
+        assert!(narrow.windows(3).any(|w| w == b"\x1b[H"), "{narrow:?}");
+        assert!(!narrow.windows(4).any(|w| w == b"\x1b[4A"));
+        assert_eq!(n, 4);
+        let mut stream = first;
+        stream.extend(narrow);
+        let text = screen_text(&emulate(&stream, 80, 24));
+        assert_eq!(text.matches("row 0").count(), 1, "{text}");
+        assert!(shrunk(80, 30) && !shrunk(80, 80) && !shrunk(30, 80) && !shrunk(0, 30));
+    }
+
+    #[test]
+    fn long_details_on_a_short_terminal_never_scroll() {
+        let (cols, height) = (50, 12);
+        let mut main = vec!["⠋ Grading C00 (2/9)...".to_string()];
+        for i in 0..9 {
+            main.push(format!("  ·     ex{i:02}  ft_name_{i}"));
+        }
+        let mut stream = Vec::new();
+        let mut prev = 0;
+        for frame in 0..20 {
+            // The details grow and shrink between frames, with tabs and long lines.
+            let details: Vec<String> = (0..(frame * 3) % 17)
+                .map(|i| format!("\t\tline {i} {}", "w".repeat(i * 7)))
+                .collect();
+            let lines = arrange(&main, &details, cols, height);
+            assert!(lines.len() < height, "{} lines", lines.len());
+            let (bytes, rows) = repaint(prev, &lines, cols);
+            stream.extend(bytes);
+            prev = rows;
+        }
+        let screen = emulate(&stream, cols, height);
+        let text = screen_text(&screen);
+        assert_eq!(screen.scrollback, 0, "{text}");
+        assert_eq!(text.matches("Grading C00").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_shorter_frame_leaves_nothing_of_the_longer_one() {
+        let long: Vec<String> = (0..8).map(|i| format!("old {i}")).collect();
+        let short = vec!["new 0".to_string(), "new 1".to_string()];
+        let (mut stream, rows) = repaint(0, &long, 40);
+        stream.extend(repaint(rows, &short, 40).0);
+        let text = screen_text(&emulate(&stream, 40, 24));
+        assert!(!text.contains("old"), "{text}");
+        assert!(text.contains("new 0") && text.contains("new 1"), "{text}");
+    }
+
+    /// Second cell of a wide character on the emulated screen.
+    const WIDE_TAIL: char = '\u{0}';
+
     struct Term {
         cells: Vec<Vec<char>>,
         row: usize,
@@ -1177,6 +1426,9 @@ mod tests {
                     let n = num.parse::<usize>().unwrap_or(1);
                     if end == 'A' {
                         term.row = term.row.saturating_sub(n.max(1));
+                    } else if end == 'H' {
+                        term.row = 0;
+                        term.col = 0;
                     } else if end == 'J' {
                         term.erase_down();
                     } else if end == 'K' && (num == "2" || num.is_empty()) {
@@ -1212,18 +1464,33 @@ mod tests {
             }
         }
 
+        /// Wraps as soon as a row is full (the strict model: some terminals
+        /// do, others defer), and a wide character takes two cells.
         fn put(&mut self, c: char) {
+            let w = char_width(c);
+            if w == 0 {
+                return;
+            }
+            if self.col + w > self.width {
+                self.feed();
+            }
             while self.cells.len() <= self.row {
                 self.cells.push(Vec::new());
             }
             let line = &mut self.cells[self.row];
-            if self.col < line.len() {
-                line[self.col] = c;
-            } else {
-                line.resize(self.col, ' ');
-                line.push(c);
+            for (k, cell) in std::iter::once(c)
+                .chain(std::iter::repeat(WIDE_TAIL).take(w - 1))
+                .enumerate()
+            {
+                let at = self.col + k;
+                if at < line.len() {
+                    line[at] = cell;
+                } else {
+                    line.resize(at, ' ');
+                    line.push(cell);
+                }
             }
-            self.col += 1;
+            self.col += w;
             if self.col >= self.width {
                 self.feed();
             }
@@ -1242,7 +1509,7 @@ mod tests {
     fn screen_text(term: &Term) -> String {
         term.cells
             .iter()
-            .map(|line| line.iter().collect::<String>())
+            .map(|line| line.iter().filter(|&&c| c != WIDE_TAIL).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
     }

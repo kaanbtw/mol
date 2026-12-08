@@ -66,3 +66,17 @@ cd c07 && mol
 mol C00 --path ~/piscine/c00
 mol C10 --lang en --strict
 ```
+
+## Troubleshooting
+
+**Every exercise fails, and `expected` ends in `\r\n`.** The test data was checked out with Windows (CRLF) line endings, usually because `core.autocrlf` was `true`. The repo's `.gitattributes` prevents this in new clones, and a build from a CRLF copy stops with the list of affected files. To fix a clone, run this (it discards local changes to tracked files), then rebuild:
+
+```sh
+git rm -r --cached -q . && git reset --hard
+```
+
+Or clone again with `git clone --config core.autocrlf=false https://github.com/kaanbtw/mol`.
+
+**The live list is garbled or printed several times.** The live list redraws itself in place, and clears and redraws the screen when the terminal gets narrower. If a terminal still shows it badly, `NO_COLOR=1 mol` uses a single status line instead, and `mol 2>&1 | cat` prints plain result lines. The report at the end is the same in every mode.
+
+**Memory checks fail to compile on Linux.** `cc -fsanitize=address` needs the AddressSanitizer runtime: install `libasan8` (or `libasan6` on older systems), or use `clang`.
